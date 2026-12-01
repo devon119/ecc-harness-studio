@@ -103,3 +103,22 @@
   - `WizardController` 不直接執行檔案 I/O 或組建預設推斷，統一委派 `GeminiCurationService` / `RequirementAnalyzerService`；`Wizard/Result.cshtml` `ExportMarkdown` 表單須保留 `ProjectPurpose`、`RequirementKeywords` 與 `AssemblyOptions.*` 隱藏欄位。
   - `main:docs/`（`index.html`、`app.js`、`css/icon3d.css`）已對齊 `gh-pages` v1.6 3D UI（零 `<table>`）。
   - 品質閘門基線：152 / 152 測試全數通過、AgentShield Grade A（100/100）、`check_ui_contracts` 54 檔 0 錯誤。
+
+---
+
+## 8. v1.8 Studio 三段式強化與自動化基線（2026-12-01）
+1. **同步進度追蹤與逾期清理（Wave 1A）**：
+   - `ISyncProgressTracker` / `SyncProgressTracker`（Singleton 記憶體追蹤）搭配 `GET /Sync/Status` 提供 `/Sync` 3D 即時進度輪詢（保留 `SyncController.Trigger` 同步 POST 表單相容性）。
+   - `GitHubSyncService.CleanupStaleRunningLogsAsync` 於應用啟動（`Program.cs`）與每次同步前自動結案逾時超過 `GitHubSyncOptions.StaleRunningTimeoutMinutes`（預設 15 分鐘）且 `CompletedAt == null` 的 `Running` 紀錄為 `Failed`。
+2. **LLM 透明化與單鍵診斷（Wave 2A）**：
+   - `IGeminiCurationService.GetRuntimeStatus()` 與 `TestConnectionAsync()` 提供 `LlmRuntimeStatusViewModel`（`GeminiNative` / `OpenAiCompatible` / `DeterministicFallback`，`EndpointHost` 僅含 host+path，嚴禁外洩 `ApiKey`）與 `POST /Wizard/TestLlmConnection`（具 `[ValidateAntiForgeryToken]`）。
+3. **Bundle Lint 靜態驗證（Wave 2B）**：
+   - `IBundleLintService` / `BundleLintService` 於 `HarnessBundleService.BuildBundleZipAsync` 打包時驗證 `.claude/settings.json`（JSON + `permissions.deny`）、所有 `SKILL.md` YAML frontmatter（`name` / `description`）與 hooks 腳本，寫入 `BUNDLE_LINT_REPORT.json`（有異常時附 `BUNDLE_LINT_WARNINGS.txt`）。
+4. **Preset 儲存與 Diff ＋ `BuiltInEcc` 擴充（Wave 2C）**：
+   - `ProjectPreset`（`AppDbContext.ProjectPresets` + `Program.cs` 啟動冪等 `CREATE TABLE IF NOT EXISTS "ProjectPresets"` 相容既有 SQLite）、`IPresetService` / `PresetService`、`PresetsController`（`/Presets`、`/Presets/Diff`）依 `EccComponent.Path` 比對 `OnlyInPreset`、`OnlyInLatest`、`InBoth`。
+   - `BuiltInEcc` 擴充 `.NET MVC`（3 筆）與 `Android Kotlin`（3 筆），連同 `Roblox`（13 筆）共 **19 筆**內建元件，由 `BuiltInEccSeeder` 冪等寫入並嚴格保護 `IsManuallyEdited == true`。
+5. **跨分支鏡像、PowerShell 5.1 相容與 CI/CD（Wave 3）**：
+   - `PagesSyncService` 與 `scripts/build-pages-bundle.ps1`（使用 PowerShell 5.1 相容的 `Get-NormalizedRelativePath`，不可用 .NET Core+ 專屬 `[System.IO.Path]::GetRelativePath`）自動校驗 `SKILL.md` frontmatter 並鏡像 `src/ECCSELECTION.Web/BuiltInEcc/` 至 `docs/builtin-ecc/`。
+   - `.github/workflows/ci.yml` 對齊 `scripts/quality-gate.ps1` 並強制 `coverage.cobertura.xml` 行覆蓋率 `>= 70%`。
+   - 品質閘門基線：**192 / 192** 測試通過（`Line = 77.29%`、`Branch = 46.4%`）、AgentShield **Grade A (100/100)**、`check_ui_contracts` 67 檔 0 錯誤、`catalog.json` 匯出 **639 筆**。
+   - GitHub 發版紀錄：`main`（`05bfff4`）與 `gh-pages` 皆已同步更新。
