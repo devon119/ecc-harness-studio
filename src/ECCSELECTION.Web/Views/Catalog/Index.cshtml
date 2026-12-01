@@ -18,11 +18,11 @@
 
 <form method="get" asp-action="Index" class="card card-body shadow-sm border-0 mb-4 rounded-4">
     <div class="row g-2 align-items-end">
-        <div class="col-md-3">
+        <div class="col-12 col-md-6 col-lg-3">
             <label class="form-label small fw-semibold">關鍵字搜尋</label>
             <input type="text" name="Keyword" value="@Model.Keyword" class="form-control" placeholder="名稱、路徑或摘要..." />
         </div>
-        <div class="col-md-2">
+        <div class="col-6 col-md-3 col-lg-2">
             <label class="form-label small fw-semibold">元件類型</label>
             <select name="ComponentType" class="form-select">
                 <option value="">全部類型</option>
@@ -32,7 +32,7 @@
                 }
             </select>
         </div>
-        <div class="col-md-2">
+        <div class="col-6 col-md-3 col-lg-2">
             <label class="form-label small fw-semibold">SDLC 角色</label>
             <select name="SdlcRole" class="form-select">
                 <option value="">全部角色</option>
@@ -42,7 +42,7 @@
                 }
             </select>
         </div>
-        <div class="col-md-2">
+        <div class="col-12 col-md-4 col-lg-2">
             <label class="form-label small fw-semibold">技術棧</label>
             <select name="TechStack" class="form-select">
                 <option value="">全部技術棧</option>
@@ -52,13 +52,13 @@
                 }
             </select>
         </div>
-        <div class="col-md-3 d-flex gap-2 align-items-center">
-            <div class="form-check me-2">
+        <div class="col-12 col-md-8 col-lg-3 d-flex flex-wrap gap-2 align-items-center">
+            <div class="form-check me-2 flex-shrink-0">
                 <input class="form-check-input" type="checkbox" name="IncludeInactive" value="true" id="IncludeInactive" @(Model.IncludeInactive ? "checked" : "") />
-                <label class="form-check-label small" for="IncludeInactive">含已下架</label>
+                <label class="form-check-label small text-nowrap" for="IncludeInactive">含已下架</label>
             </div>
-            <button type="submit" class="btn btn-primary">篩選</button>
-            <a asp-action="Index" class="btn btn-outline-secondary">重設</a>
+            <button type="submit" class="btn btn-primary text-nowrap flex-shrink-0">篩選</button>
+            <a asp-action="Index" class="btn btn-outline-secondary text-nowrap flex-shrink-0">重設</a>
         </div>
     </div>
 </form>

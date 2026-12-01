@@ -33,7 +33,16 @@ public partial class WizardController : Controller
     public IActionResult Index()
     {
         ViewBag.IsGeminiApiConfigured = _geminiCurationService.IsApiConfigured;
+        ViewData["LlmStatus"] = _geminiCurationService.GetRuntimeStatus();
         return View(new WizardRequestViewModel());
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> TestLlmConnection(CancellationToken cancellationToken)
+    {
+        var result = await _geminiCurationService.TestConnectionAsync(cancellationToken);
+        return Json(result);
     }
 
     [HttpPost]
@@ -101,6 +110,7 @@ public partial class WizardController : Controller
                     nameof(request.RequirementDocument),
                     analysis.ErrorMessage ?? "需求文件解析失敗。");
                 ViewBag.IsGeminiApiConfigured = _geminiCurationService.IsApiConfigured;
+                ViewData["LlmStatus"] = _geminiCurationService.GetRuntimeStatus();
                 return View(nameof(Index), request);
             }
 
@@ -121,11 +131,13 @@ public partial class WizardController : Controller
         if (!ValidateCompatibility(request))
         {
             ViewBag.IsGeminiApiConfigured = _geminiCurationService.IsApiConfigured;
+            ViewData["LlmStatus"] = _geminiCurationService.GetRuntimeStatus();
             return View(nameof(Index), request);
         }
 
         var baseline = await _recommendationService.RecommendAsync(request, cancellationToken);
         var curated = await _geminiCurationService.CurateAsync(baseline, cancellationToken);
+        ViewData["LlmStatus"] = _geminiCurationService.GetRuntimeStatus();
         return View("Result", curated);
     }
 
@@ -139,6 +151,7 @@ public partial class WizardController : Controller
         if (!ValidateCompatibility(request))
         {
             ViewBag.IsGeminiApiConfigured = _geminiCurationService.IsApiConfigured;
+            ViewData["LlmStatus"] = _geminiCurationService.GetRuntimeStatus();
             return View(nameof(Index), request);
         }
 
@@ -152,6 +165,7 @@ public partial class WizardController : Controller
             TempData["GeminiCurationSuccess"] = "已成功套用 Chrome Gemini 精選組合與客製化運作說明書！";
         }
 
+        ViewData["LlmStatus"] = _geminiCurationService.GetRuntimeStatus();
         return View("Result", result);
     }
 
@@ -162,6 +176,7 @@ public partial class WizardController : Controller
         if (!ValidateCompatibility(request))
         {
             ViewBag.IsGeminiApiConfigured = _geminiCurationService.IsApiConfigured;
+            ViewData["LlmStatus"] = _geminiCurationService.GetRuntimeStatus();
             return View(nameof(Index), request);
         }
 

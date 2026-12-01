@@ -47,6 +47,12 @@
                                 <span>GitHub 同步紀錄</span>
                             </a>
                         </li>
+                        <li class="nav-item">
+                            <a class="nav-link i3d-nav-pill" asp-controller="Presets" asp-action="Index">
+                                <partial name="_Icon3D" model='("Bundle", "xs", "專案配置 (Presets)")' />
+                                <span>專案配置 (Presets)</span>
+                            </a>
+                        </li>
                     </ul>
                     <form asp-controller="Sync" asp-action="Trigger" method="post" class="d-flex">
                         @Html.AntiForgeryToken()

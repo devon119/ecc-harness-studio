@@ -6,6 +6,10 @@ public interface IGeminiCurationService
 {
     bool IsApiConfigured { get; }
 
+    LlmRuntimeStatusViewModel GetRuntimeStatus();
+
+    Task<LlmConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default);
+
     Task<WizardResultViewModel> CurateAsync(
         WizardResultViewModel baselineResult,
         CancellationToken cancellationToken = default);

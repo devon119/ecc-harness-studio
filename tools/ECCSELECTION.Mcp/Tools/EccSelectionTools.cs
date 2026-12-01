@@ -75,7 +75,7 @@ public sealed class EccSelectionTools
     /// Packages eccselection-full.zip from main via git archive and syncs assets to an isolated gh-pages worktree.
     /// </summary>
     [McpServerTool(Name = "sync_and_publish_lite")]
-    [Description("Build eccselection-full.zip from main and sync icon3d.css (and optionally catalog.json) to gh-pages using an isolated git worktree.")]
+    [Description("Build eccselection-full.zip from main, validate BuiltInEcc SKILL.md frontmatter, and sync icon3d.css, builtin-ecc/ (and optionally catalog.json) to gh-pages using an isolated git worktree.")]
     public async Task<string> SyncAndPublishLiteAsync(
         [Description("Safety dry-run flag (default true). Pass false to commit and push to origin/gh-pages.")]
         bool dryRun = true,

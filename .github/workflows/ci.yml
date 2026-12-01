@@ -1,0 +1,79 @@
+name: ECCSELECTION CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+
+      - name: Restore dependencies
+        run: dotnet restore ECCSELECTION.slnx
+
+      - name: Build solution (0 warnings, 0 errors)
+        run: dotnet build ECCSELECTION.slnx -warnaserror --no-restore
+
+      - name: Verify formatting
+        run: dotnet format ECCSELECTION.slnx --verify-no-changes --no-restore
+
+      - name: Run unit tests with XPlat Code Coverage
+        run: dotnet test ECCSELECTION.slnx --no-build --verbosity normal --collect:"XPlat Code Coverage" --results-directory ./TestResults
+
+      - name: Enforce minimum line coverage threshold (70%)
+        shell: bash
+        run: |
+          python3 - << 'EOF'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          files = sorted(glob.glob("./TestResults/**/coverage.cobertura.xml", recursive=True))
+          if not files:
+              print("::error::No coverage.cobertura.xml found under ./TestResults", file=sys.stderr)
+              sys.exit(1)
+
+          total_covered = 0
+          total_valid = 0
+          fallback_rates = []
+
+          for path in files:
+              tree = ET.parse(path)
+              root = tree.getroot()
+              line_rate = float(root.attrib.get("line-rate", "0"))
+              lines_covered = int(root.attrib.get("lines-covered", "0"))
+              lines_valid = int(root.attrib.get("lines-valid", "0"))
+              print(f"Coverage report: {path} -> line-rate={line_rate:.4f} ({line_rate * 100:.2f}%), lines={lines_covered}/{lines_valid}")
+              if lines_valid > 0:
+                  total_covered += lines_covered
+                  total_valid += lines_valid
+              else:
+                  fallback_rates.append(line_rate)
+
+          overall_rate = (total_covered / total_valid) if total_valid > 0 else (sum(fallback_rates) / len(fallback_rates))
+          threshold = 0.70
+          print(f"Overall line coverage: {overall_rate * 100:.2f}% (threshold: {threshold * 100:.0f}%)")
+
+          if overall_rate < threshold:
+              print(f"::error::Line coverage {overall_rate * 100:.2f}% is below required threshold {threshold * 100:.0f}%.", file=sys.stderr)
+              sys.exit(1)
+          EOF
+
+      - name: Run ecc-agentshield security scan
+        run: npx --yes ecc-agentshield scan --path . --format text

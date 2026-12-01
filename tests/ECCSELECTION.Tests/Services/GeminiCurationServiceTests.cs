@@ -119,6 +119,153 @@ public class GeminiCurationServiceTests
         Assert.Contains("IDE 自動載入規則 & Hooks", playbook);
     }
 
+    [Fact]
+    public void GetRuntimeStatus_CoversAllThreeModesAndNeverExposesApiKeyInEndpointHost()
+    {
+        const string geminiKey = "AIza-super-secret-key";
+        const string openAiKey = "sk-super-secret-key";
+
+        var nativeService = new GeminiCurationService(
+            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubOptionsMonitor<LlmEnrichmentOptions>(new LlmEnrichmentOptions
+            {
+                Enabled = true,
+                ApiKey = geminiKey,
+                Endpoint = "https://generativelanguage.googleapis.com/v1beta?key=" + geminiKey,
+                Model = "gemini-2.5-flash"
+            }),
+            NullLogger<GeminiCurationService>.Instance);
+
+        var nativeStatus = nativeService.GetRuntimeStatus();
+        Assert.True(nativeStatus.IsConfigured);
+        Assert.Equal("GeminiNative", nativeStatus.Mode);
+        Assert.Equal("generativelanguage.googleapis.com/v1beta", nativeStatus.EndpointHost);
+        Assert.DoesNotContain(geminiKey, nativeStatus.EndpointHost, StringComparison.Ordinal);
+
+        var openAiService = new GeminiCurationService(
+            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubOptionsMonitor<LlmEnrichmentOptions>(new LlmEnrichmentOptions
+            {
+                Enabled = true,
+                ApiKey = openAiKey,
+                Endpoint = "https://api.openai.com/v1/chat/completions?token=secret",
+                Model = "gpt-4o-mini"
+            }),
+            NullLogger<GeminiCurationService>.Instance);
+
+        var openAiStatus = openAiService.GetRuntimeStatus();
+        Assert.True(openAiStatus.IsConfigured);
+        Assert.Equal("OpenAiCompatible", openAiStatus.Mode);
+        Assert.Equal("api.openai.com/v1/chat/completions", openAiStatus.EndpointHost);
+        Assert.DoesNotContain(openAiKey, openAiStatus.EndpointHost, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", openAiStatus.EndpointHost, StringComparison.Ordinal);
+
+        var fallbackService = new GeminiCurationService(
+            new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+            new StubOptionsMonitor<LlmEnrichmentOptions>(new LlmEnrichmentOptions
+            {
+                Enabled = true,
+                ApiKey = string.Empty,
+                Model = "gemini-2.5-flash"
+            }),
+            NullLogger<GeminiCurationService>.Instance);
+
+        var fallbackStatus = fallbackService.GetRuntimeStatus();
+        Assert.False(fallbackStatus.IsConfigured);
+        Assert.Equal("DeterministicFallback", fallbackStatus.Mode);
+        Assert.Equal(string.Empty, fallbackStatus.EndpointHost);
+    }
+
+    [Fact]
+    public async Task TestConnectionAsync_WhenKeyNotConfigured_DoesNotSendHttpAndReturnsFalse()
+    {
+        var httpCalled = false;
+        var handler = new StubHttpMessageHandler(_ =>
+        {
+            httpCalled = true;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        var service = new GeminiCurationService(
+            new HttpClient(handler),
+            new StubOptionsMonitor<LlmEnrichmentOptions>(new LlmEnrichmentOptions
+            {
+                Enabled = true,
+                ApiKey = ""
+            }),
+            NullLogger<GeminiCurationService>.Instance);
+
+        var result = await service.TestConnectionAsync();
+
+        Assert.False(httpCalled);
+        Assert.False(result.Success);
+        Assert.Equal("DeterministicFallback", result.Mode);
+    }
+
+    [Fact]
+    public async Task TestConnectionAsync_WhenKeyConfiguredAndHttp200_ReturnsSuccessTrue()
+    {
+        var geminiResponse = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      { "text": "OK" }
+                    ]
+                  }
+                }
+              ]
+            }
+            """;
+
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(geminiResponse, Encoding.UTF8, "application/json")
+        });
+
+        var service = new GeminiCurationService(
+            new HttpClient(handler),
+            new StubOptionsMonitor<LlmEnrichmentOptions>(new LlmEnrichmentOptions
+            {
+                Enabled = true,
+                ApiKey = "AIza-valid-test",
+                Model = "gemini-2.5-flash"
+            }),
+            NullLogger<GeminiCurationService>.Instance);
+
+        var result = await service.TestConnectionAsync();
+
+        Assert.True(result.Success);
+        Assert.Equal("GeminiNative", result.Mode);
+        Assert.Equal("gemini-2.5-flash", result.Model);
+    }
+
+    [Fact]
+    public async Task TestConnectionAsync_WhenHttpFails_SafelyDegradesAndReturnsSuccessFalse()
+    {
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = new StringContent("{\"error\":\"invalid key\"}", Encoding.UTF8, "application/json")
+        });
+
+        var service = new GeminiCurationService(
+            new HttpClient(handler),
+            new StubOptionsMonitor<LlmEnrichmentOptions>(new LlmEnrichmentOptions
+            {
+                Enabled = true,
+                ApiKey = "AIza-invalid-test",
+                Model = "gemini-2.5-flash"
+            }),
+            NullLogger<GeminiCurationService>.Instance);
+
+        var result = await service.TestConnectionAsync();
+
+        Assert.False(result.Success);
+        Assert.Equal("GeminiNative", result.Mode);
+        Assert.False(string.IsNullOrWhiteSpace(result.ErrorDetail));
+    }
+
     private static WizardResultViewModel BuildSampleResult() => new()
     {
         Request = new WizardRequestViewModel

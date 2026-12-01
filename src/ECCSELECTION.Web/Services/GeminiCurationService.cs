@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using ECCSELECTION.Web.Models.Enums;
@@ -38,6 +39,137 @@ public class GeminiCurationService : IGeminiCurationService
             var opts = _optionsMonitor.CurrentValue;
             return opts.Enabled && !string.IsNullOrWhiteSpace(opts.ApiKey);
         }
+    }
+
+    public LlmRuntimeStatusViewModel GetRuntimeStatus()
+    {
+        var opts = _optionsMonitor.CurrentValue;
+        var isConfigured = opts.Enabled && !string.IsNullOrWhiteSpace(opts.ApiKey);
+        if (!isConfigured)
+        {
+            return new LlmRuntimeStatusViewModel
+            {
+                IsConfigured = false,
+                Mode = "DeterministicFallback",
+                ModeDisplayName = "確定性規則降級模式（未設定 Key）",
+                EndpointHost = string.Empty,
+                Model = string.IsNullOrWhiteSpace(opts.Model) ? string.Empty : opts.Model.Trim()
+            };
+        }
+
+        var isNativeGemini = LlmClientHelper.IsNativeGeminiEndpoint(opts.Endpoint);
+        var model = string.IsNullOrWhiteSpace(opts.Model)
+            ? (isNativeGemini ? DefaultGeminiModel : "gpt-4o-mini")
+            : opts.Model.Trim();
+
+        return new LlmRuntimeStatusViewModel
+        {
+            IsConfigured = true,
+            Mode = isNativeGemini ? "GeminiNative" : "OpenAiCompatible",
+            ModeDisplayName = isNativeGemini ? "Gemini 原生 LLM 模式" : "OpenAI 相容 LLM 模式",
+            EndpointHost = ExtractSafeEndpointHostAndPath(opts.Endpoint, isNativeGemini),
+            Model = model
+        };
+    }
+
+    public async Task<LlmConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default)
+    {
+        var status = GetRuntimeStatus();
+        if (!status.IsConfigured)
+        {
+            return new LlmConnectionTestResult
+            {
+                Success = false,
+                Mode = status.Mode,
+                Model = status.Model,
+                LatencyMs = 0,
+                Message = "尚未設定 LlmEnrichment:ApiKey 或未啟用 LLM，目前已降級為確定性規則模式。請先設定 API Key 後再測試連線。",
+                ErrorDetail = null
+            };
+        }
+
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var response = await LlmClientHelper.SendPromptAsync(
+                _httpClient,
+                _optionsMonitor.CurrentValue,
+                systemPrompt: null,
+                userPrompt: "Reply with OK.",
+                temperature: 0.0,
+                maxTokens: 16,
+                responseMimeType: null,
+                TimeSpan.FromSeconds(10),
+                _logger,
+                cancellationToken);
+
+            sw.Stop();
+            if (!string.IsNullOrWhiteSpace(response))
+            {
+                return new LlmConnectionTestResult
+                {
+                    Success = true,
+                    Mode = status.Mode,
+                    Model = status.Model,
+                    LatencyMs = sw.ElapsedMilliseconds,
+                    Message = $"連線成功（{status.ModeDisplayName}，延遲 {sw.ElapsedMilliseconds} ms）。",
+                    ErrorDetail = null
+                };
+            }
+
+            return new LlmConnectionTestResult
+            {
+                Success = false,
+                Mode = status.Mode,
+                Model = status.Model,
+                LatencyMs = sw.ElapsedMilliseconds,
+                Message = "LLM 端點未回傳有效內容，請檢查 Endpoint、Model 與 API Key 權限。",
+                ErrorDetail = "Empty or unsuccessful response from LLM endpoint."
+            };
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            sw.Stop();
+            _logger.LogWarning(ex, "LLM connection test timed out after {ElapsedMs} ms.", sw.ElapsedMilliseconds);
+            return new LlmConnectionTestResult
+            {
+                Success = false,
+                Mode = status.Mode,
+                Model = status.Model,
+                LatencyMs = sw.ElapsedMilliseconds,
+                Message = "LLM 連線逾時（超過 10 秒）。",
+                ErrorDetail = ex.Message
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
+        {
+            sw.Stop();
+            _logger.LogWarning(ex, "LLM connection test failed after {ElapsedMs} ms.", sw.ElapsedMilliseconds);
+            return new LlmConnectionTestResult
+            {
+                Success = false,
+                Mode = status.Mode,
+                Model = status.Model,
+                LatencyMs = sw.ElapsedMilliseconds,
+                Message = "LLM 連線測試失敗，請檢查網路與端點設定。",
+                ErrorDetail = ex.Message
+            };
+        }
+    }
+
+    private static string ExtractSafeEndpointHostAndPath(string? endpoint, bool isNativeGemini)
+    {
+        var raw = string.IsNullOrWhiteSpace(endpoint)
+            ? (isNativeGemini ? "https://generativelanguage.googleapis.com/v1beta" : string.Empty)
+            : endpoint.Trim();
+
+        if (Uri.TryCreate(raw, UriKind.Absolute, out var uri))
+        {
+            var path = uri.AbsolutePath.TrimEnd('/');
+            return string.IsNullOrEmpty(path) ? uri.Host : $"{uri.Host}{path}";
+        }
+
+        return string.Empty;
     }
 
     public async Task<WizardResultViewModel> CurateAsync(

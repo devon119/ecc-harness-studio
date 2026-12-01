@@ -610,6 +610,58 @@ public class HarnessBundleServiceTests
         }
     }
 
+    [Fact]
+    public async Task BuildBundleZipAsync_IncludesBundleLintReportAndWarningsWhenSkillHasNoFrontmatter()
+    {
+        using var dbScope = new TestDbContextScope();
+        dbScope.Context.EccComponents.Add(new EccComponent
+        {
+            Id = 300,
+            ComponentType = ComponentType.Skill,
+            Name = "plain-skill",
+            Path = "skills/plain-skill/SKILL.md",
+            Sha = "sha300",
+            RawUrl = "https://raw.githubusercontent.com/affaan-m/ECC/main/skills/plain-skill/SKILL.md",
+            HtmlUrl = "https://github.com/affaan-m/ECC/blob/main/skills/plain-skill/SKILL.md",
+            IsActive = true
+        });
+        await dbScope.Context.SaveChangesAsync();
+
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("# Plain Skill Without Frontmatter", Encoding.UTF8)
+        });
+
+        var service = new HarnessBundleService(
+            dbScope.Context,
+            new HttpClient(handler),
+            Options.Create(new GitHubSyncOptions()),
+            NullLogger<HarnessBundleService>.Instance);
+
+        var zipBytes = await service.BuildBundleZipAsync([300]);
+
+        using var ms = new MemoryStream(zipBytes);
+        using var archive = new ZipArchive(ms, ZipArchiveMode.Read);
+
+        var reportEntry = archive.GetEntry("BUNDLE_LINT_REPORT.json");
+        Assert.NotNull(reportEntry);
+        using (var reportReader = new StreamReader(reportEntry!.Open(), Encoding.UTF8))
+        {
+            var reportJson = await reportReader.ReadToEndAsync();
+            Assert.Contains("\"passed\": true", reportJson, StringComparison.Ordinal);
+            Assert.Contains("plain-skill/SKILL.md", reportJson, StringComparison.Ordinal);
+        }
+
+        var warningsEntry = archive.GetEntry("BUNDLE_LINT_WARNINGS.txt");
+        Assert.NotNull(warningsEntry);
+        using (var warningsReader = new StreamReader(warningsEntry!.Open(), Encoding.UTF8))
+        {
+            var warningsText = await warningsReader.ReadToEndAsync();
+            Assert.Contains("[Warnings]", warningsText, StringComparison.Ordinal);
+            Assert.Contains("plain-skill/SKILL.md", warningsText, StringComparison.Ordinal);
+        }
+    }
+
     private sealed class StubWebHostEnvironment(string contentRootPath) : IWebHostEnvironment
     {
         public string EnvironmentName { get; set; } = "Development";

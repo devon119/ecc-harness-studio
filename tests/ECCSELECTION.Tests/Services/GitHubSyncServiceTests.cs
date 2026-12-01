@@ -177,16 +177,205 @@ public class GitHubSyncServiceTests
         Assert.False(removedUpstream.IsActive);
     }
 
-    private static GitHubSyncService CreateSyncService(TestDbContextScope dbScope, FakeGitHubHttpMessageHandler handler)
+    [Fact]
+    public async Task CleanupStaleRunningLogsAsync_MarksOnlyStaleRunningLogsAsFailed()
+    {
+        using var dbScope = new TestDbContextScope();
+        var now = DateTime.UtcNow;
+
+        var staleRunning = new SyncLog
+        {
+            StartedAt = now.AddMinutes(-20),
+            CompletedAt = null,
+            Status = SyncStatus.Running
+        };
+        var freshRunning = new SyncLog
+        {
+            StartedAt = now.AddMinutes(-5),
+            CompletedAt = null,
+            Status = SyncStatus.Running
+        };
+        var completed = new SyncLog
+        {
+            StartedAt = now.AddMinutes(-35),
+            CompletedAt = now.AddMinutes(-34),
+            Status = SyncStatus.Success
+        };
+
+        dbScope.Context.SyncLogs.AddRange(staleRunning, freshRunning, completed);
+        await dbScope.Context.SaveChangesAsync();
+
+        var syncService = CreateSyncService(dbScope, new FakeGitHubHttpMessageHandler(), staleRunningTimeoutMinutes: 15);
+        var cleaned = await syncService.CleanupStaleRunningLogsAsync();
+
+        Assert.Equal(1, cleaned);
+
+        var reloadedStale = await dbScope.Context.SyncLogs.AsNoTracking().SingleAsync(l => l.Id == staleRunning.Id);
+        Assert.Equal(SyncStatus.Failed, reloadedStale.Status);
+        Assert.NotNull(reloadedStale.CompletedAt);
+        Assert.False(string.IsNullOrWhiteSpace(reloadedStale.ErrorMessage));
+
+        var reloadedFresh = await dbScope.Context.SyncLogs.AsNoTracking().SingleAsync(l => l.Id == freshRunning.Id);
+        Assert.Equal(SyncStatus.Running, reloadedFresh.Status);
+        Assert.Null(reloadedFresh.CompletedAt);
+        Assert.Null(reloadedFresh.ErrorMessage);
+
+        var reloadedCompleted = await dbScope.Context.SyncLogs.AsNoTracking().SingleAsync(l => l.Id == completed.Id);
+        Assert.Equal(SyncStatus.Success, reloadedCompleted.Status);
+        Assert.NotNull(reloadedCompleted.CompletedAt);
+    }
+
+    [Fact]
+    public async Task SyncAsync_SecondRunWithUnchangedSha_SkipsRawFetchAndLlmEnrichment()
+    {
+        using var dbScope = new TestDbContextScope();
+        var handler = new FakeGitHubHttpMessageHandler();
+        handler.SetTree(
+            ("agents/architect.md", "blob", "sha-arch-1"),
+            ("commands/verify.md", "blob", "sha-ver-1"));
+        handler.SetRaw("agents/architect.md", "---\nname: architect\ndescription: Arch v1\n---\nBody");
+        handler.SetRaw("commands/verify.md", "---\nname: verify\ndescription: Verify v1\n---\nBody");
+
+        var llm = new CountingLlmEnrichmentService();
+        var syncService = CreateSyncService(dbScope, handler, llmService: llm);
+
+        var firstLog = await syncService.SyncAsync();
+        Assert.Equal(SyncStatus.Success, firstLog.Status);
+        Assert.Equal(2, firstLog.AddedCount);
+        Assert.Equal(2, handler.RawRequestCount);
+        Assert.Equal(2, llm.CallCount);
+
+        handler.ResetCounters();
+        llm.Reset();
+
+        var secondLog = await syncService.SyncAsync();
+        Assert.Equal(SyncStatus.Success, secondLog.Status);
+        Assert.Equal(0, secondLog.AddedCount);
+        Assert.Equal(0, secondLog.UpdatedCount);
+        Assert.Equal(0, secondLog.RemovedCount);
+        Assert.Equal(0, handler.RawRequestCount);
+        Assert.Equal(0, llm.CallCount);
+    }
+
+    [Fact]
+    public async Task SyncAsync_UpdatedShaWithManualEdit_UpdatesUpstreamFieldsButPreservesAllManualFields()
+    {
+        using var dbScope = new TestDbContextScope();
+        var handler = new FakeGitHubHttpMessageHandler();
+        handler.SetTree(("agents/architect.md", "blob", "sha-arch-1"));
+        handler.SetRaw("agents/architect.md", "---\nname: architect\ndescription: Arch v1\n---\nBody v1");
+
+        var syncService = CreateSyncService(dbScope, handler);
+        await syncService.SyncAsync();
+
+        var arch = await dbScope.Context.EccComponents.SingleAsync(c => c.Path == "agents/architect.md");
+        arch.SummaryZh = "人工鎖定中文摘要";
+        arch.SdlcRoles = "SA,SD";
+        arch.TechStacks = ".NET,SQLite";
+        arch.ArchStyles = "Monolith";
+        arch.UsageGuide = "人工編寫使用指南";
+        arch.IsManuallyEdited = true;
+        await dbScope.Context.SaveChangesAsync();
+
+        handler.ResetCounters();
+        handler.SetTree(("agents/architect.md", "blob", "sha-arch-2"));
+        handler.SetRaw("agents/architect.md", "---\nname: architect\ndescription: Arch v2\n---\nBody v2");
+
+        var log = await syncService.SyncAsync();
+        Assert.Equal(SyncStatus.Success, log.Status);
+        Assert.Equal(1, log.UpdatedCount);
+        Assert.Equal(1, handler.RawRequestCount);
+
+        var updated = await dbScope.Context.EccComponents.AsNoTracking().SingleAsync(c => c.Path == "agents/architect.md");
+        Assert.Equal("sha-arch-2", updated.Sha);
+        Assert.Equal("Arch v2", updated.DescriptionEn);
+        Assert.Equal("人工鎖定中文摘要", updated.SummaryZh);
+        Assert.Equal("SA,SD", updated.SdlcRoles);
+        Assert.Equal(".NET,SQLite", updated.TechStacks);
+        Assert.Equal("Monolith", updated.ArchStyles);
+        Assert.Equal("人工編寫使用指南", updated.UsageGuide);
+    }
+
+    [Fact]
+    public async Task SyncAsync_UpstreamRemovesFiles_MarksInactiveAndIncrementsRemovedCount()
+    {
+        using var dbScope = new TestDbContextScope();
+        var handler = new FakeGitHubHttpMessageHandler();
+        handler.SetTree(
+            ("agents/architect.md", "blob", "sha-arch-1"),
+            ("commands/verify.md", "blob", "sha-ver-1"),
+            ("skills/tdd-workflow/SKILL.md", "blob", "sha-tdd-1"));
+        handler.SetRaw("agents/architect.md", "---\nname: architect\ndescription: Arch\n---\nBody");
+        handler.SetRaw("commands/verify.md", "---\nname: verify\ndescription: Verify\n---\nBody");
+        handler.SetRaw("skills/tdd-workflow/SKILL.md", "---\nname: tdd-workflow\ndescription: TDD\n---\nBody");
+
+        var syncService = CreateSyncService(dbScope, handler);
+        await syncService.SyncAsync();
+
+        handler.SetTree(("agents/architect.md", "blob", "sha-arch-1"));
+
+        var log = await syncService.SyncAsync();
+        Assert.Equal(SyncStatus.Success, log.Status);
+        Assert.Equal(1, log.TotalFound);
+        Assert.Equal(0, log.AddedCount);
+        Assert.Equal(0, log.UpdatedCount);
+        Assert.Equal(2, log.RemovedCount);
+
+        var components = await dbScope.Context.EccComponents.AsNoTracking().ToDictionaryAsync(c => c.Path);
+        Assert.True(components["agents/architect.md"].IsActive);
+        Assert.False(components["commands/verify.md"].IsActive);
+        Assert.False(components["skills/tdd-workflow/SKILL.md"].IsActive);
+    }
+
+    [Fact]
+    public async Task SyncAsync_ReportsProgressToTrackerAcrossPhasesAndCompletion()
+    {
+        using var dbScope = new TestDbContextScope();
+        var handler = new FakeGitHubHttpMessageHandler();
+        handler.SetTree(
+            ("agents/architect.md", "blob", "sha-arch-1"),
+            ("commands/verify.md", "blob", "sha-ver-1"));
+        handler.SetRaw("agents/architect.md", "---\nname: architect\ndescription: Arch\n---\nBody");
+        handler.SetRaw("commands/verify.md", "---\nname: verify\ndescription: Verify\n---\nBody");
+
+        var tracker = new RecordingSyncProgressTracker();
+        var syncService = CreateSyncService(dbScope, handler, progressTracker: tracker);
+
+        var log = await syncService.SyncAsync();
+
+        Assert.Equal(SyncStatus.Success, log.Status);
+        Assert.Contains("CleaningStale", tracker.Phases);
+        Assert.Contains("FetchingTree", tracker.Phases);
+        Assert.Contains("ProcessingItems", tracker.Phases);
+        Assert.Contains("ArchivingRemoved", tracker.Phases);
+        Assert.Equal(2, tracker.ItemReportsCount);
+        Assert.True(tracker.CompletedSuccess);
+
+        var finalSnapshot = tracker.GetSnapshot();
+        Assert.Equal(log.Id, finalSnapshot.SyncLogId);
+        Assert.False(finalSnapshot.IsRunning);
+        Assert.Equal("Completed", finalSnapshot.Phase);
+        Assert.Equal(2, finalSnapshot.TotalItems);
+        Assert.Equal(2, finalSnapshot.ProcessedItems);
+        Assert.Equal(2, finalSnapshot.AddedCount);
+    }
+
+    private static GitHubSyncService CreateSyncService(
+        TestDbContextScope dbScope,
+        FakeGitHubHttpMessageHandler handler,
+        ILlmEnrichmentService? llmService = null,
+        ISyncProgressTracker? progressTracker = null,
+        int staleRunningTimeoutMinutes = 15)
     {
         var httpClient = new HttpClient(handler);
         var parser = new EccParserService(NullLogger<EccParserService>.Instance);
-        var llm = new NullLlmEnrichmentService();
+        var llm = llmService ?? new NullLlmEnrichmentService();
         var options = Microsoft.Extensions.Options.Options.Create(new GitHubSyncOptions
         {
             Owner = "affaan-m",
             Repo = "ECC",
-            Branch = "main"
+            Branch = "main",
+            StaleRunningTimeoutMinutes = staleRunningTimeoutMinutes
         });
 
         return new GitHubSyncService(
@@ -195,13 +384,64 @@ public class GitHubSyncServiceTests
             parser,
             llm,
             options,
-            NullLogger<GitHubSyncService>.Instance);
+            NullLogger<GitHubSyncService>.Instance,
+            progressTracker);
     }
 
     private sealed class NullLlmEnrichmentService : ILlmEnrichmentService
     {
         public Task<string?> EnrichSummaryZhAsync(ParsedEccComponent parsed, string rawContent, CancellationToken cancellationToken = default)
             => Task.FromResult<string?>(null);
+    }
+
+    private sealed class CountingLlmEnrichmentService : ILlmEnrichmentService
+    {
+        public int CallCount { get; private set; }
+
+        public void Reset() => CallCount = 0;
+
+        public Task<string?> EnrichSummaryZhAsync(ParsedEccComponent parsed, string rawContent, CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return Task.FromResult<string?>($"LLM 摘要：{parsed.Name}");
+        }
+    }
+
+    private sealed class RecordingSyncProgressTracker : ISyncProgressTracker
+    {
+        private readonly SyncProgressTracker _inner = new();
+
+        public List<string> Phases { get; } = [];
+        public int ItemReportsCount { get; private set; }
+        public bool? CompletedSuccess { get; private set; }
+
+        public SyncProgressSnapshot GetSnapshot() => _inner.GetSnapshot();
+
+        public void Start(string phase = "CleaningStale", int? syncLogId = null)
+        {
+            Phases.Add(phase);
+            _inner.Start(phase, syncLogId);
+        }
+
+        public void SetSyncLogId(int syncLogId) => _inner.SetSyncLogId(syncLogId);
+
+        public void SetPhase(string phase, int? totalItems = null)
+        {
+            Phases.Add(phase);
+            _inner.SetPhase(phase, totalItems);
+        }
+
+        public void ReportItemProgress(int processedItems, int addedCount, int updatedCount, int skippedCount, string? currentPath)
+        {
+            ItemReportsCount++;
+            _inner.ReportItemProgress(processedItems, addedCount, updatedCount, skippedCount, currentPath);
+        }
+
+        public void Complete(bool success)
+        {
+            CompletedSuccess = success;
+            _inner.Complete(success);
+        }
     }
 
     private sealed class FakeGitHubHttpMessageHandler : HttpMessageHandler

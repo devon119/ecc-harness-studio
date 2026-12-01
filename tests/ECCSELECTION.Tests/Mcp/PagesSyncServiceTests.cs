@@ -139,6 +139,92 @@ public sealed class PagesSyncServiceTests : IDisposable
         Assert.Contains(runner.GitInvocations, args => args is ["worktree", "remove", "--force", _]);
     }
 
+    [Fact]
+    public async Task SyncAndPublishAsync_BuiltInEccDriftWithDryRunTrue_ReportsDifferencesWithoutWritingDisk()
+    {
+        WriteWorkspaceFile(
+            "src/ECCSELECTION.Web/BuiltInEcc/dotnet-mvc/agents/dotnet-mvc-architect.md",
+            "# Architect Latest");
+        WriteWorkspaceFile(
+            "src/ECCSELECTION.Web/BuiltInEcc/dotnet-mvc/skills/aspnet-mvc-antiforgery/SKILL.md",
+            "---\nname: aspnet-mvc-antiforgery\ndescription: Enforce antiforgery tokens.\n---\n# Skill");
+
+        WriteWorkspaceFile(
+            "docs/builtin-ecc/dotnet-mvc/agents/dotnet-mvc-architect.md",
+            "# Architect Outdated");
+        WriteWorkspaceFile(
+            "docs/builtin-ecc/obsolete/old-rule.md",
+            "# Obsolete");
+
+        var runner = new FakeGitRunner(worktreeBranch: "gh-pages", porcelainStatus: string.Empty);
+        PagesSyncService service = CreateService(runner);
+
+        PagesSyncResult result = await service.SyncAndPublishAsync(dryRun: true);
+
+        Assert.True(result.Success);
+        Assert.True(result.DryRun);
+        Assert.Contains(
+            result.Warnings,
+            w => w.Contains("BuiltInEcc drift in docs/builtin-ecc/", StringComparison.Ordinal) &&
+                 w.Contains("1 missing", StringComparison.Ordinal) &&
+                 w.Contains("1 modified", StringComparison.Ordinal) &&
+                 w.Contains("1 extra", StringComparison.Ordinal));
+        Assert.Contains("builtin-ecc/dotnet-mvc/agents/dotnet-mvc-architect.md", result.UpdatedFiles);
+        Assert.Contains("builtin-ecc/dotnet-mvc/skills/aspnet-mvc-antiforgery/SKILL.md", result.UpdatedFiles);
+
+        Assert.Equal(
+            "# Architect Outdated",
+            File.ReadAllText(Path.Combine(_tempRoot, "docs/builtin-ecc/dotnet-mvc/agents/dotnet-mvc-architect.md")));
+        Assert.False(File.Exists(Path.Combine(
+            _tempRoot,
+            "docs/builtin-ecc/dotnet-mvc/skills/aspnet-mvc-antiforgery/SKILL.md")));
+        Assert.True(File.Exists(Path.Combine(_tempRoot, "docs/builtin-ecc/obsolete/old-rule.md")));
+    }
+
+    [Fact]
+    public async Task SyncAndPublishAsync_BuiltInEccSkillMissingFrontmatter_ReportsWarning()
+    {
+        WriteWorkspaceFile(
+            "src/ECCSELECTION.Web/BuiltInEcc/dotnet-mvc/skills/valid-skill/SKILL.md",
+            "---\nname: valid-skill\ndescription: Valid skill description.\n---\n# Valid");
+        WriteWorkspaceFile(
+            "src/ECCSELECTION.Web/BuiltInEcc/dotnet-mvc/skills/missing-frontmatter/SKILL.md",
+            "# Missing Frontmatter");
+        WriteWorkspaceFile(
+            "src/ECCSELECTION.Web/BuiltInEcc/dotnet-mvc/skills/missing-description/SKILL.md",
+            "---\nname: only-name\n---\n# Missing Description");
+
+        var runner = new FakeGitRunner(worktreeBranch: "gh-pages", porcelainStatus: string.Empty);
+        PagesSyncService service = CreateService(runner);
+
+        PagesSyncResult result = await service.SyncAndPublishAsync(dryRun: true);
+
+        Assert.True(result.Success);
+        Assert.Contains(
+            result.Warnings,
+            w => w.Contains("dotnet-mvc/skills/missing-frontmatter/SKILL.md", StringComparison.Ordinal) &&
+                 w.Contains("YAML frontmatter", StringComparison.Ordinal));
+        Assert.Contains(
+            result.Warnings,
+            w => w.Contains("dotnet-mvc/skills/missing-description/SKILL.md", StringComparison.Ordinal) &&
+                 w.Contains("YAML frontmatter", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            result.Warnings,
+            w => w.Contains("valid-skill/SKILL.md", StringComparison.Ordinal));
+    }
+
+    private void WriteWorkspaceFile(string relativePath, string content)
+    {
+        string fullPath = Path.Combine(_tempRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        string? directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        File.WriteAllText(fullPath, content);
+    }
+
     private PagesSyncService CreateService(IProcessRunner runner)
     {
         var options = new McpWorkspaceOptions(_tempRoot);

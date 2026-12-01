@@ -5,6 +5,86 @@ $OutputDir = Join-Path $RootDir "docs\downloads"
 $OutputZip = Join-Path $OutputDir "eccselection-full.zip"
 $StagingDir = Join-Path $env:TEMP ("eccselection-stage-" + [Guid]::NewGuid().ToString("N"))
 
+$BuiltInSrc = Join-Path $RootDir "src\ECCSELECTION.Web\BuiltInEcc"
+$BuiltInDocs = Join-Path $RootDir "docs\builtin-ecc"
+
+function Get-NormalizedRelativePath {
+    param(
+        [string]$BasePath,
+        [string]$TargetPath
+    )
+    $baseFull = [System.IO.Path]::GetFullPath($BasePath).TrimEnd('\', '/')
+    $targetFull = [System.IO.Path]::GetFullPath($TargetPath)
+    return $targetFull.Substring($baseFull.Length + 1).Replace('\', '/')
+}
+
+if (Test-Path $BuiltInSrc) {
+    Write-Host "Checking and syncing BuiltInEcc -> docs/builtin-ecc..." -ForegroundColor Cyan
+
+    # Validate SKILL.md YAML frontmatter (name + description)
+    Get-ChildItem -Path $BuiltInSrc -Recurse -File -Filter "SKILL.md" | ForEach-Object {
+        $raw = [System.IO.File]::ReadAllText($_.FullName).TrimStart([char]0xFEFF) -replace "`r`n", "`n"
+        $hasFrontmatter = $raw.StartsWith("---`n") -and ($raw.IndexOf("`n---", 3) -gt 0)
+        $hasValidKeys = $false
+        if ($hasFrontmatter) {
+            $endIdx = $raw.IndexOf("`n---", 3)
+            $fm = $raw.Substring(4, $endIdx - 4)
+            $hasValidKeys = ($fm -match "(?im)^name\s*:\s*\S+") -and ($fm -match "(?im)^description\s*:\s*\S+")
+        }
+        if (-not $hasValidKeys) {
+            $relSkill = Get-NormalizedRelativePath -BasePath $BuiltInSrc -TargetPath $_.FullName
+            Write-Warning "BuiltInEcc SKILL.md '$relSkill' is missing required YAML frontmatter (name and description)."
+        }
+    }
+
+    $srcFiles = @{}
+    Get-ChildItem -Path $BuiltInSrc -Recurse -File | ForEach-Object {
+        $rel = Get-NormalizedRelativePath -BasePath $BuiltInSrc -TargetPath $_.FullName
+        $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $srcFiles[$rel] = @{ FullName = $_.FullName; Hash = $hash }
+    }
+
+    New-Item -ItemType Directory -Path $BuiltInDocs -Force | Out-Null
+    $docsFiles = @{}
+    Get-ChildItem -Path $BuiltInDocs -Recurse -File | ForEach-Object {
+        $rel = Get-NormalizedRelativePath -BasePath $BuiltInDocs -TargetPath $_.FullName
+        $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $docsFiles[$rel] = @{ FullName = $_.FullName; Hash = $hash }
+    }
+
+    $copiedCount = 0
+    $removedCount = 0
+
+    foreach ($rel in ($srcFiles.Keys | Sort-Object)) {
+        $srcEntry = $srcFiles[$rel]
+        $needsCopy = (-not $docsFiles.ContainsKey($rel)) -or ($docsFiles[$rel].Hash -ne $srcEntry.Hash)
+        if ($needsCopy) {
+            $destPath = Join-Path $BuiltInDocs ($rel -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+            $destParent = Split-Path -Parent $destPath
+            if (-not (Test-Path $destParent)) {
+                New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+            }
+            Copy-Item -Path $srcEntry.FullName -Destination $destPath -Force
+            $copiedCount++
+        }
+    }
+
+    foreach ($rel in ($docsFiles.Keys | Sort-Object)) {
+        if (-not $srcFiles.ContainsKey($rel)) {
+            Remove-Item -Path $docsFiles[$rel].FullName -Force
+            $removedCount++
+        }
+    }
+
+    # Remove empty directories under docs/builtin-ecc
+    Get-ChildItem -Path $BuiltInDocs -Recurse -Directory |
+        Sort-Object { $_.FullName.Length } -Descending |
+        Where-Object { -not (Get-ChildItem -Path $_.FullName -Force) } |
+        Remove-Item -Force
+
+    Write-Host "BuiltInEcc mirror sync complete: $copiedCount updated/added, $removedCount removed." -ForegroundColor Green
+}
+
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 

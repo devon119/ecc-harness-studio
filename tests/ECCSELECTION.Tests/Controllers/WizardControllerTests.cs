@@ -116,6 +116,19 @@ public sealed class WizardControllerTests
         Assert.Equal("billing-app-harness-bundle.zip", fileResult.FileDownloadName);
     }
 
+    [Fact]
+    public async Task TestLlmConnection_ReturnsJsonResultWithLlmConnectionTestResult()
+    {
+        var controller = CreateController(isGeminiConfigured: true);
+
+        IActionResult result = await controller.TestLlmConnection(CancellationToken.None);
+
+        var jsonResult = Assert.IsType<JsonResult>(result);
+        var payload = Assert.IsType<LlmConnectionTestResult>(jsonResult.Value);
+        Assert.True(payload.Success);
+        Assert.Equal("GeminiNative", payload.Mode);
+    }
+
     private static WizardController CreateController(bool isGeminiConfigured = false)
     {
         var httpContext = new DefaultHttpContext();
@@ -174,6 +187,24 @@ public sealed class WizardControllerTests
     private sealed class StubGeminiCurationService(bool isConfigured) : IGeminiCurationService
     {
         public bool IsApiConfigured => isConfigured;
+
+        public LlmRuntimeStatusViewModel GetRuntimeStatus() => new()
+        {
+            IsConfigured = isConfigured,
+            Mode = isConfigured ? "GeminiNative" : "DeterministicFallback",
+            EndpointHost = isConfigured ? "generativelanguage.googleapis.com/v1beta" : string.Empty,
+            Model = isConfigured ? "gemini-2.5-flash" : string.Empty
+        };
+
+        public Task<LlmConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LlmConnectionTestResult
+            {
+                Success = isConfigured,
+                Mode = isConfigured ? "GeminiNative" : "DeterministicFallback",
+                Model = isConfigured ? "gemini-2.5-flash" : string.Empty,
+                LatencyMs = 12,
+                Message = isConfigured ? "OK" : "Not configured"
+            });
 
         public Task<WizardResultViewModel> CurateAsync(WizardResultViewModel baseline, CancellationToken cancellationToken = default) =>
             Task.FromResult(baseline);

@@ -66,16 +66,104 @@
             <button type="submit" class="btn btn-outline-success">匯出推薦摘要 (.md)</button>
         </form>
         <a asp-action="Index" class="btn btn-outline-secondary">重新填寫問券</a>
+        <button type="button" class="btn btn-outline-primary" data-bs-toggle="collapse" data-bs-target="#savePresetCollapse">
+            儲存為專案 Preset
+        </button>
+    </div>
+</div>
+
+<div class="collapse mb-3" id="savePresetCollapse">
+    <div class="card border-primary-subtle shadow-sm rounded-4">
+        <div class="card-body">
+            <h3 class="h6 fw-bold text-primary mb-2">儲存目前配置為專案 Preset（儲存至本機 SQLite）</h3>
+            <form asp-controller="Presets" asp-action="Save" method="post" id="savePresetForm">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="WizardRequest.ProjectType" value="@Model.Request.ProjectType" />
+                <input type="hidden" name="WizardRequest.ProjectLifecycle" value="@Model.Request.ProjectLifecycle" />
+                <input type="hidden" name="WizardRequest.ArchStyle" value="@Model.Request.ArchStyle" />
+                <input type="hidden" name="WizardRequest.Mode" value="@Model.Request.Mode" />
+                <input type="hidden" name="WizardRequest.ProjectPurpose" value="@Model.Request.ProjectPurpose" />
+                <input type="hidden" name="WizardRequest.UploadedDocumentName" value="@Model.Request.UploadedDocumentName" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.ProjectName" value="@Model.Request.AssemblyOptions.ProjectName" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.SpecFilePath" value="@Model.Request.AssemblyOptions.SpecFilePath" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.TargetEnvironment" value="@Model.Request.AssemblyOptions.TargetEnvironment" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.BuildCommand" value="@Model.Request.AssemblyOptions.BuildCommand" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.FormatCommand" value="@Model.Request.AssemblyOptions.FormatCommand" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.TestCommand" value="@Model.Request.AssemblyOptions.TestCommand" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.SecurityScanCommand" value="@Model.Request.AssemblyOptions.SecurityScanCommand" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.DevServerUrl" value="@Model.Request.AssemblyOptions.DevServerUrl" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.ScopeGuardNote" value="@Model.Request.AssemblyOptions.ScopeGuardNote" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.ProtectedPaths" value="@Model.Request.AssemblyOptions.ProtectedPaths" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.TargetPlatform" value="@Model.Request.AssemblyOptions.TargetPlatform" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.RequireSpecFirst" value="@Model.Request.AssemblyOptions.RequireSpecFirst.ToString().ToLowerInvariant()" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.RequireTestsBeforeDone" value="@Model.Request.AssemblyOptions.RequireTestsBeforeDone.ToString().ToLowerInvariant()" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.RequireEvidenceOutput" value="@Model.Request.AssemblyOptions.RequireEvidenceOutput.ToString().ToLowerInvariant()" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.IncludeGitPreCommitHook" value="@Model.Request.AssemblyOptions.IncludeGitPreCommitHook.ToString().ToLowerInvariant()" />
+                <input type="hidden" name="WizardRequest.AssemblyOptions.IncludeIdeAutoRules" value="@Model.Request.AssemblyOptions.IncludeIdeAutoRules.ToString().ToLowerInvariant()" />
+                @foreach (var stack in Model.Request.TechStacks)
+                {
+                    <input type="hidden" name="WizardRequest.TechStacks" value="@stack" />
+                }
+                @foreach (var role in Model.Request.SdlcRoles)
+                {
+                    <input type="hidden" name="WizardRequest.SdlcRoles" value="@role" />
+                }
+                @foreach (var kw in Model.Request.RequirementKeywords)
+                {
+                    <input type="hidden" name="WizardRequest.RequirementKeywords" value="@kw" />
+                }
+                <div id="presetSelectedPathsContainer">
+                    @foreach (var path in Model.Suites.SelectMany(s => s.AllItems).Select(i => i.Path).Where(p => !string.IsNullOrWhiteSpace(p)).Distinct())
+                    {
+                        <input type="hidden" name="SelectedComponentPaths" value="@path" />
+                    }
+                </div>
+                <div class="row g-2 align-items-end">
+                    <div class="col-md-4">
+                        <label for="presetNameInput" class="form-label small fw-semibold mb-1">Preset 名稱 *</label>
+                        <input id="presetNameInput" name="Name" type="text" class="form-control form-control-sm" maxlength="120" required
+                               value="@(string.IsNullOrWhiteSpace(Model.Request.AssemblyOptions.ProjectName) ? $"{Model.Request.ProjectType}-{Model.Request.ArchStyle}-Preset" : Model.Request.AssemblyOptions.ProjectName)" />
+                    </div>
+                    <div class="col-md-6">
+                        <label for="presetDescInput" class="form-label small fw-semibold mb-1">配置說明（選填）</label>
+                        <input id="presetDescInput" name="Description" type="text" class="form-control form-control-sm" maxlength="500"
+                               placeholder="例如：v1.0 核心架構配置，供後續知識庫同步後比對差異" />
+                    </div>
+                    <div class="col-md-2">
+                        <button type="submit" class="btn btn-primary btn-sm w-100">儲存 Preset</button>
+                    </div>
+                </div>
+            </form>
+        </div>
     </div>
 </div>
 
 <div class="i3d-hero-panel p-3 p-md-4 mb-4">
+    @{
+        var llmStatus = ViewData["LlmStatus"] as ECCSELECTION.Web.ViewModels.LlmRuntimeStatusViewModel;
+    }
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
         <div class="d-flex align-items-center gap-3">
             <partial name="_Icon3D" model='("Agent", "md", "Harness 推薦套組")' />
             <h2 class="h4 mb-0 fw-bold">Harness 配套推薦結果（@Model.Suites.Count 套 Agent 組合 / @Model.TotalUniqueComponentCount 個核心檔案）</h2>
         </div>
-        <span class="badge bg-dark">精選來源：@Model.CurationSource</span>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <span class="badge bg-dark">精選來源：@Model.CurationSource</span>
+            @if (llmStatus is not null)
+            {
+                <span class="badge @(llmStatus.IsConfigured ? "bg-success" : "bg-secondary")">
+                    @llmStatus.ModeDisplayName
+                </span>
+                @if (!string.IsNullOrWhiteSpace(llmStatus.Model))
+                {
+                    <span class="badge bg-light text-dark border">Model: @llmStatus.Model</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(llmStatus.EndpointHost))
+                {
+                    <span class="badge bg-light text-dark border">Host: @llmStatus.EndpointHost</span>
+                }
+            }
+        </div>
     </div>
     <div class="i3d-capsule-row mt-2">
         <span class="i3d-micro-capsule">
@@ -374,16 +462,16 @@ else
 
                         <section class="i3d-lead-card mb-4" data-suite-card="@suite.SuiteId">
                             <div class="i3d-lead-header d-flex flex-wrap justify-content-between align-items-start gap-3">
-                                <div class="d-flex align-items-start gap-3">
-                                    <input class="form-check-input mt-2 suite-master-checkbox" type="checkbox" data-suite-id="@suite.SuiteId" checked title="全選 / 取消此 Agent 套組" aria-label="全選或取消 @suite.LeadAgent.Name 套組" />
-                                    <div class="i3d-float">
+                                <div class="d-flex align-items-start gap-3 min-w-0 flex-grow-1">
+                                    <input class="form-check-input mt-2 suite-master-checkbox flex-shrink-0" type="checkbox" data-suite-id="@suite.SuiteId" checked title="全選 / 取消此 Agent 套組" aria-label="全選或取消 @suite.LeadAgent.Name 套組" />
+                                    <div class="i3d-float flex-shrink-0">
                                         <partial name="_Icon3D" model='("Agent", "lg", $"Lead Agent：{suite.LeadAgent.Name}")' />
                                     </div>
-                                    <div>
+                                    <div class="min-w-0 flex-grow-1">
                                         <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
-                                            <span class="badge bg-info text-dark">Lead Agent 主機核心</span>
-                                            <h3 class="h5 mb-0 fw-bold text-white">@suite.LeadAgent.Name</h3>
-                                            <div class="i3d-score-gauge @GetScoreGaugeClass(suite.LeadAgent.Score) text-dark" title="適配度分數：@suite.LeadAgent.Score">
+                                            <span class="badge bg-info text-dark flex-shrink-0">Lead Agent 主機核心</span>
+                                            <h3 class="h5 mb-0 fw-bold text-white text-break">@suite.LeadAgent.Name</h3>
+                                            <div class="i3d-score-gauge @GetScoreGaugeClass(suite.LeadAgent.Score) text-dark flex-shrink-0" title="適配度分數：@suite.LeadAgent.Score">
                                                 <div class="i3d-gauge-cells" aria-hidden="true">
                                                     @for (var i = 1; i <= 5; i++)
                                                     {
@@ -420,6 +508,7 @@ else
                                                name="selectedComponentIds"
                                                value="@suite.LeadAgent.ComponentId"
                                                data-component-id="@suite.LeadAgent.ComponentId"
+                                               data-component-path="@suite.LeadAgent.Path"
                                                data-suite-item="@suite.SuiteId"
                                                checked />
                                         <span>包含此 Agent</span>
@@ -450,20 +539,21 @@ else
 
                                             <article class="i3d-component-card i3d-type-@typeLower is-checked i3d-hover-tilt">
                                                 <div class="d-flex justify-content-between align-items-start gap-2">
-                                                    <div class="d-flex align-items-center gap-2 min-w-0">
+                                                    <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
                                                         <input class="form-check-input component-checkbox flex-shrink-0" type="checkbox"
                                                                name="selectedComponentIds"
                                                                value="@item.ComponentId"
                                                                data-component-id="@item.ComponentId"
+                                                               data-component-path="@item.Path"
                                                                data-suite-item="@suite.SuiteId"
                                                                checked />
                                                         <partial name="_Icon3D" model='(item.ComponentType.ToString(), "sm", $"{item.ComponentType}：{item.Name}")' />
-                                                        <div class="min-w-0">
+                                                        <div class="min-w-0 flex-grow-1">
                                                             <div class="fw-bold text-dark text-truncate" title="@item.Name">@item.Name</div>
                                                             <span class="badge bg-light text-dark border small">@item.ComponentType</span>
                                                         </div>
                                                     </div>
-                                                    <div class="i3d-score-gauge @GetScoreGaugeClass(item.Score)" title="Pair Score: @item.Score">
+                                                    <div class="i3d-score-gauge @GetScoreGaugeClass(item.Score) flex-shrink-0" title="Pair Score: @item.Score">
                                                         <div class="i3d-gauge-cells" aria-hidden="true">
                                                             @for (var i = 1; i <= 5; i++)
                                                             {
@@ -536,18 +626,19 @@ else
 
                                         <article class="i3d-component-card i3d-type-@typeLower i3d-hover-tilt">
                                             <div class="d-flex justify-content-between align-items-start gap-2">
-                                                <div class="d-flex align-items-center gap-2 min-w-0">
+                                                <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
                                                     <input class="form-check-input component-checkbox flex-shrink-0" type="checkbox"
                                                            name="selectedComponentIds"
                                                            value="@cand.ComponentId"
-                                                           data-component-id="@cand.ComponentId" />
+                                                           data-component-id="@cand.ComponentId"
+                                                           data-component-path="@cand.Path" />
                                                     <partial name="_Icon3D" model='(cand.ComponentType.ToString(), "sm", $"{cand.ComponentType}：{cand.Name}")' />
-                                                    <div class="min-w-0">
+                                                    <div class="min-w-0 flex-grow-1">
                                                         <div class="fw-bold text-dark text-truncate" title="@cand.Name">@cand.Name</div>
                                                         <span class="badge bg-light text-dark border small">@cand.ComponentType</span>
                                                     </div>
                                                 </div>
-                                                <div class="i3d-score-gauge @GetScoreGaugeClass(cand.Score)" title="Score: @cand.Score">
+                                                <div class="i3d-score-gauge @GetScoreGaugeClass(cand.Score) flex-shrink-0" title="Score: @cand.Score">
                                                     <div class="i3d-gauge-cells" aria-hidden="true">
                                                         @for (var i = 1; i <= 5; i++)
                                                         {
@@ -610,19 +701,20 @@ else
 
                                         <article class="i3d-component-card i3d-type-@typeLower is-checked i3d-hover-tilt">
                                             <div class="d-flex justify-content-between align-items-start gap-2">
-                                                <div class="d-flex align-items-center gap-2 min-w-0">
+                                                <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
                                                     <input class="form-check-input component-checkbox flex-shrink-0" type="checkbox"
                                                            name="selectedComponentIds"
                                                            value="@item.ComponentId"
                                                            data-component-id="@item.ComponentId"
+                                                           data-component-path="@item.Path"
                                                            checked />
                                                     <partial name="_Icon3D" model='(item.ComponentType.ToString(), "sm", $"{item.ComponentType}：{item.Name}")' />
-                                                    <div class="min-w-0">
+                                                    <div class="min-w-0 flex-grow-1">
                                                         <div class="fw-bold text-dark text-truncate" title="@item.Name">@item.Name</div>
                                                         <span class="badge bg-light text-dark border small">@item.ComponentType</span>
                                                     </div>
                                                 </div>
-                                                <div class="i3d-score-gauge @GetScoreGaugeClass(item.Score)" title="Score: @item.Score">
+                                                <div class="i3d-score-gauge @GetScoreGaugeClass(item.Score) flex-shrink-0" title="Score: @item.Score">
                                                     <div class="i3d-gauge-cells" aria-hidden="true">
                                                         @for (var i = 1; i <= 5; i++)
                                                         {
@@ -686,11 +778,27 @@ else
 
             const updateState = () => {
                 const selectedIds = new Set();
+                const selectedPaths = new Set();
                 checkboxes.forEach(cb => {
                     if (cb.checked) {
                         selectedIds.add(cb.getAttribute("data-component-id"));
+                        const path = cb.getAttribute("data-component-path");
+                        if (path) selectedPaths.add(path);
                     }
                 });
+
+                const presetPathsContainer = document.getElementById("presetSelectedPathsContainer");
+                if (presetPathsContainer) {
+                    const inputs = [];
+                    selectedPaths.forEach(p => {
+                        const hidden = document.createElement("input");
+                        hidden.type = "hidden";
+                        hidden.name = "SelectedComponentPaths";
+                        hidden.value = p;
+                        inputs.push(hidden);
+                    });
+                    presetPathsContainer.replaceChildren(...inputs);
+                }
 
                 if (countBadge) countBadge.textContent = selectedIds.size.toString();
                 if (downloadBtn) downloadBtn.disabled = selectedIds.size === 0;

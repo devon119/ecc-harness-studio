@@ -105,18 +105,35 @@
                     <div class="mt-3 pt-2 border-top">
                         @{
                             var isGeminiConfigured = ViewBag.IsGeminiApiConfigured is true;
+                            var llmStatus = ViewData["LlmStatus"] as ECCSELECTION.Web.ViewModels.LlmRuntimeStatusViewModel;
                         }
                         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-                            <span class="small">
-                                <strong>Gemini LLM 精選引擎：</strong>
-                                <span id="geminiConfigBadge" class="badge @(isGeminiConfigured ? "bg-success" : "bg-secondary")">
-                                    @(isGeminiConfigured ? "已啟用 Gemini API（自動深度分析與精選）" : "未設定 API Key（使用確定性收斂，或於結果頁使用 Chrome Gemini 接力）")
+                            <div class="small d-flex flex-wrap align-items-center gap-2">
+                                <span>
+                                    <strong>LLM 運作模式：</strong>
+                                    <span id="geminiConfigBadge" class="badge @(llmStatus?.IsConfigured == true || isGeminiConfigured ? "bg-success" : "bg-secondary")">
+                                        @(llmStatus?.ModeDisplayName ?? (isGeminiConfigured ? "已啟用 Gemini API（自動深度分析與精選）" : "確定性規則降級模式（未設定 Key）"))
+                                    </span>
                                 </span>
-                            </span>
-                            <button class="btn btn-sm btn-outline-primary" type="button" data-bs-toggle="collapse" data-bs-target="#geminiSetupPanel">
-                                申請與設定 Gemini API Key 引導
-                            </button>
+                                @if (llmStatus is not null && !string.IsNullOrWhiteSpace(llmStatus.Model))
+                                {
+                                    <span class="badge bg-light text-dark border">Model: @llmStatus.Model</span>
+                                }
+                                @if (llmStatus is not null && !string.IsNullOrWhiteSpace(llmStatus.EndpointHost))
+                                {
+                                    <span class="badge bg-light text-dark border">Host: @llmStatus.EndpointHost</span>
+                                }
+                            </div>
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <button class="btn btn-sm btn-outline-success" type="button" id="testLlmConnectionBtn">
+                                    測試 LLM 連線
+                                </button>
+                                <button class="btn btn-sm btn-outline-primary" type="button" data-bs-toggle="collapse" data-bs-target="#geminiSetupPanel">
+                                    申請與設定 Gemini API Key 引導
+                                </button>
+                            </div>
                         </div>
+                        <div id="llmTestResultBox" class="alert mt-2 mb-0 py-2 px-3 small d-none" role="status" aria-live="polite"></div>
                         <div class="collapse mt-2" id="geminiSetupPanel">
                             <div class="p-3 border rounded bg-white small">
                                 <div class="fw-semibold mb-1">免費取得 Google AI Studio Gemini API Key（3 步驟）：</div>
@@ -698,6 +715,56 @@
                         saveStatus.textContent = "儲存設定時發生連線錯誤。";
                     } finally {
                         saveGeminiBtn.disabled = false;
+                    }
+                });
+            }
+
+            const testLlmBtn = document.getElementById("testLlmConnectionBtn");
+            const llmTestResultBox = document.getElementById("llmTestResultBox");
+            if (testLlmBtn && llmTestResultBox) {
+                testLlmBtn.addEventListener("click", async () => {
+                    const tokenInput = document.querySelector("input[name='__RequestVerificationToken']");
+                    const token = tokenInput ? tokenInput.value : "";
+
+                    testLlmBtn.disabled = true;
+                    testLlmBtn.textContent = "診斷連線中...";
+                    llmTestResultBox.className = "alert alert-info mt-2 mb-0 py-2 px-3 small";
+                    llmTestResultBox.textContent = "正在測試 LLM 端點連線與延遲...";
+
+                    try {
+                        const res = await fetch("@Url.Action("TestLlmConnection", "Wizard")", {
+                            method: "POST",
+                            headers: {
+                                "RequestVerificationToken": token,
+                                "Accept": "application/json"
+                            }
+                        });
+                        const data = await res.json();
+                        llmTestResultBox.className = data.success
+                            ? "alert alert-success mt-2 mb-0 py-2 px-3 small"
+                            : "alert alert-warning mt-2 mb-0 py-2 px-3 small";
+
+                        const titleSpan = document.createElement("strong");
+                        titleSpan.textContent = data.success ? "連線成功：" : "連線未就緒 / 失敗：";
+
+                        const msgSpan = document.createElement("span");
+                        const latencyPart = typeof data.latencyMs === "number" ? `（延遲 ${data.latencyMs} ms，模式：${data.mode || "-"}，模型：${data.model || "-"}）` : "";
+                        msgSpan.textContent = `${data.message || ""}${latencyPart}`;
+
+                        llmTestResultBox.replaceChildren(titleSpan, msgSpan);
+
+                        if (data.errorDetail) {
+                            const detailDiv = document.createElement("div");
+                            detailDiv.className = "text-muted mt-1";
+                            detailDiv.textContent = `詳細資訊：${data.errorDetail}`;
+                            llmTestResultBox.appendChild(detailDiv);
+                        }
+                    } catch {
+                        llmTestResultBox.className = "alert alert-danger mt-2 mb-0 py-2 px-3 small";
+                        llmTestResultBox.textContent = "測試 LLM 連線時發生網路或伺服器錯誤。";
+                    } finally {
+                        testLlmBtn.disabled = false;
+                        testLlmBtn.textContent = "測試 LLM 連線";
                     }
                 });
             }

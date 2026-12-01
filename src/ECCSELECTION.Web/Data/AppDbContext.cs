@@ -11,6 +11,7 @@ public class AppDbContext : DbContext
 
     public DbSet<EccComponent> EccComponents => Set<EccComponent>();
     public DbSet<SyncLog> SyncLogs => Set<SyncLog>();
+    public DbSet<ProjectPreset> ProjectPresets => Set<ProjectPreset>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -59,6 +60,38 @@ public class AppDbContext : DbContext
                 .HasConversion<string>()
                 .HasMaxLength(32)
                 .IsRequired();
+        });
+
+        modelBuilder.Entity<ProjectPreset>(entity =>
+        {
+            entity.ToTable("ProjectPresets");
+            entity.HasKey(e => e.Id);
+
+            entity.HasIndex(e => e.Name);
+            entity.HasIndex(e => e.UpdatedAtUtc);
+
+            entity.Property(e => e.Name)
+                .HasMaxLength(120)
+                .IsRequired();
+
+            entity.Property(e => e.Description)
+                .HasMaxLength(500);
+
+            entity.Property(e => e.ProjectType)
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(e => e.ProjectLifecycle)
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(e => e.ArchStyle)
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(e => e.TechStacksJson).IsRequired();
+            entity.Property(e => e.SdlcRolesJson).IsRequired();
+            entity.Property(e => e.SelectedComponentPathsJson).IsRequired();
         });
     }
 }

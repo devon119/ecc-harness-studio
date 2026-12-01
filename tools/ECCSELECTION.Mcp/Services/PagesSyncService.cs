@@ -1,5 +1,7 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using ECCSELECTION.Mcp.Options;
 using ECCSELECTION.Mcp.Security;
 using Microsoft.Extensions.Logging;
@@ -136,6 +138,8 @@ public sealed class PagesSyncService
                 worktreeDir,
                 finalZipPath,
                 includeCatalogJson,
+                dryRun,
+                warnings,
                 cancellationToken);
             if (syncError is not null)
             {
@@ -255,13 +259,19 @@ public sealed class PagesSyncService
         string worktreeDir,
         string finalZipPath,
         bool includeCatalogJson,
+        bool dryRun,
+        List<string> warnings,
         CancellationToken cancellationToken)
     {
         var updatedFiles = new List<string>();
 
-        string downloadsDir = Path.Combine(worktreeDir, "downloads");
-        Directory.CreateDirectory(downloadsDir);
-        File.Copy(finalZipPath, Path.Combine(downloadsDir, "eccselection-full.zip"), overwrite: true);
+        if (!dryRun)
+        {
+            string downloadsDir = Path.Combine(worktreeDir, "downloads");
+            Directory.CreateDirectory(downloadsDir);
+            File.Copy(finalZipPath, Path.Combine(downloadsDir, "eccselection-full.zip"), overwrite: true);
+        }
+
         updatedFiles.Add("downloads/eccselection-full.zip");
 
         ProcessResult cssResult = await RunGitAsync(
@@ -273,20 +283,36 @@ public sealed class PagesSyncService
             return (updatedFiles, $"Failed to read icon3d.css from main: {cssResult.StandardError}");
         }
 
-        string cssDir = Path.Combine(worktreeDir, "css");
-        Directory.CreateDirectory(cssDir);
-        await File.WriteAllTextAsync(Path.Combine(cssDir, "icon3d.css"), cssResult.StandardOutput, Utf8NoBom, cancellationToken);
+        if (!dryRun)
+        {
+            string cssDir = Path.Combine(worktreeDir, "css");
+            Directory.CreateDirectory(cssDir);
+            await File.WriteAllTextAsync(Path.Combine(cssDir, "icon3d.css"), cssResult.StandardOutput, Utf8NoBom, cancellationToken);
+        }
+
         updatedFiles.Add("css/icon3d.css");
 
         if (includeCatalogJson)
         {
             (_, string catalogJson) = await _catalogExportService.ReadCatalogFromWorkspaceAsync(
                 cancellationToken: cancellationToken);
-            string dataDir = Path.Combine(worktreeDir, "data");
-            Directory.CreateDirectory(dataDir);
-            await File.WriteAllTextAsync(Path.Combine(dataDir, "catalog.json"), catalogJson, Utf8NoBom, cancellationToken);
+            if (!dryRun)
+            {
+                string dataDir = Path.Combine(worktreeDir, "data");
+                Directory.CreateDirectory(dataDir);
+                await File.WriteAllTextAsync(Path.Combine(dataDir, "catalog.json"), catalogJson, Utf8NoBom, cancellationToken);
+            }
+
             updatedFiles.Add("data/catalog.json");
         }
+
+        await SyncBuiltInEccAsync(
+            root,
+            worktreeDir,
+            dryRun,
+            warnings,
+            updatedFiles,
+            cancellationToken);
 
         return (updatedFiles, null);
     }
@@ -458,6 +484,218 @@ public sealed class PagesSyncService
         {
             _logger.LogWarning(ex, "Failed to delete temporary directory '{TempDir}'.", path);
         }
+    }
+
+    private async Task SyncBuiltInEccAsync(
+        string root,
+        string worktreeDir,
+        bool dryRun,
+        List<string> warnings,
+        List<string> updatedFiles,
+        CancellationToken cancellationToken)
+    {
+        string sourceDir = _guard.ResolveSafePath(root, "src/ECCSELECTION.Web/BuiltInEcc");
+        if (!Directory.Exists(sourceDir))
+        {
+            return;
+        }
+
+        Dictionary<string, string> sourceHashes = await ComputeDirectoryHashesAsync(sourceDir, cancellationToken);
+        await ValidateSkillFrontmatterAsync(sourceDir, sourceHashes.Keys, warnings, cancellationToken);
+
+        string docsBuiltInDir = _guard.ResolveSafePath(root, "docs/builtin-ecc");
+        if (Directory.Exists(docsBuiltInDir))
+        {
+            Dictionary<string, string> docsHashes = await ComputeDirectoryHashesAsync(docsBuiltInDir, cancellationToken);
+            BuiltInDiff docsDiff = CompareDirectoryHashes(sourceHashes, docsHashes);
+            if (docsDiff.HasChanges)
+            {
+                if (dryRun)
+                {
+                    warnings.Add(
+                        $"BuiltInEcc drift in docs/builtin-ecc/: {docsDiff.Missing.Count} missing, " +
+                        $"{docsDiff.Modified.Count} modified, {docsDiff.Extra.Count} extra.");
+                }
+                else
+                {
+                    MirrorDirectory(sourceDir, docsBuiltInDir, docsDiff);
+                }
+            }
+        }
+
+        string worktreeBuiltInDir = _guard.ResolveSafePath(worktreeDir, "builtin-ecc");
+        Dictionary<string, string> worktreeHashes = Directory.Exists(worktreeBuiltInDir)
+            ? await ComputeDirectoryHashesAsync(worktreeBuiltInDir, cancellationToken)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        BuiltInDiff worktreeDiff = CompareDirectoryHashes(sourceHashes, worktreeHashes);
+        if (!worktreeDiff.HasChanges)
+        {
+            return;
+        }
+
+        if (dryRun)
+        {
+            foreach (string relPath in worktreeDiff.Missing.Concat(worktreeDiff.Modified))
+            {
+                updatedFiles.Add($"builtin-ecc/{relPath}");
+            }
+
+            foreach (string extraPath in worktreeDiff.Extra)
+            {
+                warnings.Add($"BuiltInEcc extra file in gh-pages builtin-ecc/: '{extraPath}' (would be removed).");
+            }
+
+            return;
+        }
+
+        MirrorDirectory(sourceDir, worktreeBuiltInDir, worktreeDiff);
+        updatedFiles.Add("builtin-ecc");
+    }
+
+    private async Task<Dictionary<string, string>> ComputeDirectoryHashesAsync(
+        string baseDir,
+        CancellationToken cancellationToken)
+    {
+        var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string filePath in Directory.EnumerateFiles(baseDir, "*", SearchOption.AllDirectories))
+        {
+            string safeFilePath = _guard.ResolveSafePath(baseDir, filePath);
+            string relPath = Path.GetRelativePath(baseDir, safeFilePath).Replace('\\', '/');
+            byte[] content = await File.ReadAllBytesAsync(safeFilePath, cancellationToken);
+            byte[] digest = SHA256.HashData(content);
+            hashes[relPath] = Convert.ToHexString(digest).ToLowerInvariant();
+        }
+
+        return hashes;
+    }
+
+    private async Task ValidateSkillFrontmatterAsync(
+        string sourceDir,
+        IEnumerable<string> relativePaths,
+        List<string> warnings,
+        CancellationToken cancellationToken)
+    {
+        foreach (string relPath in relativePaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(Path.GetFileName(relPath), "SKILL.md", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string safePath = _guard.ResolveSafePath(sourceDir, relPath);
+            string content = await File.ReadAllTextAsync(safePath, cancellationToken);
+            if (!HasValidSkillFrontmatter(content))
+            {
+                warnings.Add(
+                    $"BuiltInEcc SKILL.md '{relPath}' is missing required YAML frontmatter (name and description).");
+            }
+        }
+    }
+
+    private static bool HasValidSkillFrontmatter(string content)
+    {
+        string normalized = content.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal);
+        if (!normalized.StartsWith("---\n", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        int closingIndex = normalized.IndexOf("\n---", 3, StringComparison.Ordinal);
+        if (closingIndex < 0)
+        {
+            return false;
+        }
+
+        string frontmatter = normalized[4..closingIndex];
+        bool hasName = Regex.IsMatch(frontmatter, @"^name\s*:\s*\S+", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        bool hasDescription = Regex.IsMatch(frontmatter, @"^description\s*:\s*\S+", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        return hasName && hasDescription;
+    }
+
+    private static BuiltInDiff CompareDirectoryHashes(
+        IReadOnlyDictionary<string, string> sourceHashes,
+        IReadOnlyDictionary<string, string> targetHashes)
+    {
+        var missing = new List<string>();
+        var modified = new List<string>();
+        var extra = new List<string>();
+
+        foreach ((string relPath, string sourceHash) in sourceHashes.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!targetHashes.TryGetValue(relPath, out string? targetHash))
+            {
+                missing.Add(relPath);
+            }
+            else if (!string.Equals(sourceHash, targetHash, StringComparison.OrdinalIgnoreCase))
+            {
+                modified.Add(relPath);
+            }
+        }
+
+        foreach (string relPath in targetHashes.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!sourceHashes.ContainsKey(relPath))
+            {
+                extra.Add(relPath);
+            }
+        }
+
+        return new BuiltInDiff(missing, modified, extra);
+    }
+
+    private void MirrorDirectory(string sourceDir, string targetDir, BuiltInDiff diff)
+    {
+        Directory.CreateDirectory(targetDir);
+
+        foreach (string relPath in diff.Missing.Concat(diff.Modified))
+        {
+            string safeSource = _guard.ResolveSafePath(sourceDir, relPath);
+            string safeTarget = _guard.ResolveSafePath(targetDir, relPath);
+            string? targetParent = Path.GetDirectoryName(safeTarget);
+            if (!string.IsNullOrEmpty(targetParent))
+            {
+                Directory.CreateDirectory(targetParent);
+            }
+
+            File.Copy(safeSource, safeTarget, overwrite: true);
+        }
+
+        foreach (string relPath in diff.Extra)
+        {
+            string safeTarget = _guard.ResolveSafePath(targetDir, relPath);
+            if (File.Exists(safeTarget))
+            {
+                File.Delete(safeTarget);
+            }
+        }
+
+        DeleteEmptySubdirectories(targetDir);
+    }
+
+    private static void DeleteEmptySubdirectories(string rootDir)
+    {
+        if (!Directory.Exists(rootDir))
+        {
+            return;
+        }
+
+        foreach (string subDir in Directory.EnumerateDirectories(rootDir))
+        {
+            DeleteEmptySubdirectories(subDir);
+            if (!Directory.EnumerateFileSystemEntries(subDir).Any())
+            {
+                Directory.Delete(subDir, recursive: false);
+            }
+        }
+    }
+
+    private sealed record BuiltInDiff(
+        IReadOnlyList<string> Missing,
+        IReadOnlyList<string> Modified,
+        IReadOnlyList<string> Extra)
+    {
+        public bool HasChanges => Missing.Count > 0 || Modified.Count > 0 || Extra.Count > 0;
     }
 
     private static PagesSyncResult CreateFailure(

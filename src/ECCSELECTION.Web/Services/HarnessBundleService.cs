@@ -23,13 +23,15 @@ public class HarnessBundleService : IHarnessBundleService
     private readonly GitHubSyncOptions _options;
     private readonly ILogger<HarnessBundleService> _logger;
     private readonly string _contentRootPath;
+    private readonly IBundleLintService _lintService;
 
     public HarnessBundleService(
         AppDbContext dbContext,
         HttpClient httpClient,
         IOptions<GitHubSyncOptions> options,
         ILogger<HarnessBundleService> logger,
-        IWebHostEnvironment? environment = null)
+        IWebHostEnvironment? environment = null,
+        IBundleLintService? lintService = null)
     {
         _dbContext = dbContext;
         _httpClient = httpClient;
@@ -38,6 +40,7 @@ public class HarnessBundleService : IHarnessBundleService
         _contentRootPath = string.IsNullOrWhiteSpace(environment?.ContentRootPath)
             ? AppContext.BaseDirectory
             : environment.ContentRootPath;
+        _lintService = lintService ?? new BundleLintService();
     }
 
     public Task<byte[]> BuildBundleZipAsync(
@@ -72,32 +75,37 @@ public class HarnessBundleService : IHarnessBundleService
             var manifest = BuildManifestHeader(opts, components.Count);
             var errors = new List<string>();
             var addedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var textEntries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             await AddSelectedComponentsToArchiveAsync(
                 archive,
                 opts,
                 components,
                 addedPaths,
+                textEntries,
                 errors,
                 manifest,
                 cancellationToken);
 
-            await WriteGuardrailArtifactsAsync(archive, opts, components, addedPaths, cancellationToken);
+            await WriteGuardrailArtifactsAsync(archive, opts, components, addedPaths, textEntries, cancellationToken);
             if (!string.IsNullOrWhiteSpace(opts.HarnessPlaybookMarkdown) && addedPaths.Add("HARNESS_PLAYBOOK.md"))
             {
-                await WriteTextEntryAsync(archive, "HARNESS_PLAYBOOK.md", opts.HarnessPlaybookMarkdown, cancellationToken);
+                await WriteTrackedTextEntryAsync(archive, "HARNESS_PLAYBOOK.md", opts.HarnessPlaybookMarkdown, textEntries, cancellationToken);
             }
 
-            await WriteTextEntryAsync(archive, "README_HARNESS.md", manifest.ToString(), cancellationToken);
+            await WriteTrackedTextEntryAsync(archive, "README_HARNESS.md", manifest.ToString(), textEntries, cancellationToken);
 
             if (errors.Count > 0)
             {
-                await WriteTextEntryAsync(
+                await WriteTrackedTextEntryAsync(
                     archive,
                     "DOWNLOAD_ERRORS.txt",
                     string.Join(Environment.NewLine, errors),
+                    textEntries,
                     cancellationToken);
             }
+
+            await WriteBundleLintReportAsync(archive, textEntries, cancellationToken);
         }
 
         return memoryStream.ToArray();
@@ -139,6 +147,7 @@ public class HarnessBundleService : IHarnessBundleService
         HarnessAssemblyOptionsViewModel opts,
         IReadOnlyList<EccComponent> components,
         HashSet<string> addedPaths,
+        Dictionary<string, string> textEntries,
         List<string> errors,
         StringBuilder manifest,
         CancellationToken cancellationToken)
@@ -172,6 +181,10 @@ public class HarnessBundleService : IHarnessBundleService
             }
 
             await WriteBytesEntryAsync(archive, entryPath, content, cancellationToken);
+            if (IsTextLintTarget(entryPath))
+            {
+                textEntries[entryPath] = Encoding.UTF8.GetString(content);
+            }
             manifest.AppendLine($"| {component.ComponentType} | `{component.Name}` | `{entryPath}` | {component.RawUrl} |");
 
             if (!isBuiltIn && component.ComponentType == ComponentType.Skill && skillTreePaths.Count > 0)
@@ -194,6 +207,7 @@ public class HarnessBundleService : IHarnessBundleService
         HarnessAssemblyOptionsViewModel opts,
         IReadOnlyList<EccComponent> components,
         HashSet<string> addedPaths,
+        Dictionary<string, string> textEntries,
         CancellationToken cancellationToken)
     {
         if (opts.IncludeIdeAutoRules)
@@ -204,15 +218,16 @@ public class HarnessBundleService : IHarnessBundleService
             {
                 if (addedPaths.Add("AGENTS.md"))
                 {
-                    await WriteTextEntryAsync(archive, "AGENTS.md", guardrailDoc, cancellationToken);
+                    await WriteTrackedTextEntryAsync(archive, "AGENTS.md", guardrailDoc, textEntries, cancellationToken);
                 }
 
                 if (addedPaths.Add(".agents/rules/workflow-guardrails.md"))
                 {
-                    await WriteTextEntryAsync(
+                    await WriteTrackedTextEntryAsync(
                         archive,
                         ".agents/rules/workflow-guardrails.md",
                         BuildAntigravityAutoRule(opts),
+                        textEntries,
                         cancellationToken);
                 }
             }
@@ -221,15 +236,16 @@ public class HarnessBundleService : IHarnessBundleService
             {
                 if (addedPaths.Add("CLAUDE.md"))
                 {
-                    await WriteTextEntryAsync(archive, "CLAUDE.md", guardrailDoc, cancellationToken);
+                    await WriteTrackedTextEntryAsync(archive, "CLAUDE.md", guardrailDoc, textEntries, cancellationToken);
                 }
 
                 if (addedPaths.Add(".claude/settings.json"))
                 {
-                    await WriteTextEntryAsync(
+                    await WriteTrackedTextEntryAsync(
                         archive,
                         ".claude/settings.json",
                         BuildClaudeSettingsJson(opts),
+                        textEntries,
                         cancellationToken);
                 }
             }
@@ -239,12 +255,12 @@ public class HarnessBundleService : IHarnessBundleService
         {
             if (addedPaths.Add("scripts/quality-gate.ps1"))
             {
-                await WriteTextEntryAsync(archive, "scripts/quality-gate.ps1", BuildQualityGatePs1(opts), cancellationToken);
+                await WriteTrackedTextEntryAsync(archive, "scripts/quality-gate.ps1", BuildQualityGatePs1(opts), textEntries, cancellationToken);
             }
 
             if (addedPaths.Add("scripts/quality-gate.sh"))
             {
-                await WriteTextEntryAsync(archive, "scripts/quality-gate.sh", BuildQualityGateSh(opts), cancellationToken);
+                await WriteTrackedTextEntryAsync(archive, "scripts/quality-gate.sh", BuildQualityGateSh(opts), textEntries, cancellationToken);
             }
         }
 
@@ -252,17 +268,17 @@ public class HarnessBundleService : IHarnessBundleService
         {
             if (addedPaths.Add(".githooks/pre-commit"))
             {
-                await WriteTextEntryAsync(archive, ".githooks/pre-commit", BuildGitPreCommitHook(opts), cancellationToken);
+                await WriteTrackedTextEntryAsync(archive, ".githooks/pre-commit", BuildGitPreCommitHook(opts), textEntries, cancellationToken);
             }
 
             if (addedPaths.Add("scripts/install-hooks.ps1"))
             {
-                await WriteTextEntryAsync(archive, "scripts/install-hooks.ps1", BuildInstallHooksPs1(), cancellationToken);
+                await WriteTrackedTextEntryAsync(archive, "scripts/install-hooks.ps1", BuildInstallHooksPs1(), textEntries, cancellationToken);
             }
 
             if (addedPaths.Add("scripts/install-hooks.sh"))
             {
-                await WriteTextEntryAsync(archive, "scripts/install-hooks.sh", BuildInstallHooksSh(), cancellationToken);
+                await WriteTrackedTextEntryAsync(archive, "scripts/install-hooks.sh", BuildInstallHooksSh(), textEntries, cancellationToken);
             }
         }
     }
@@ -884,4 +900,66 @@ public class HarnessBundleService : IHarnessBundleService
         string content,
         CancellationToken cancellationToken) =>
         WriteBytesEntryAsync(archive, entryName, Encoding.UTF8.GetBytes(content), cancellationToken);
+
+    private static async Task WriteTrackedTextEntryAsync(
+        ZipArchive archive,
+        string entryName,
+        string content,
+        Dictionary<string, string> textEntries,
+        CancellationToken cancellationToken)
+    {
+        textEntries[entryName] = content;
+        await WriteTextEntryAsync(archive, entryName, content, cancellationToken);
+    }
+
+    private static bool IsTextLintTarget(string entryPath) =>
+        entryPath.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ||
+        entryPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+        entryPath.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase) ||
+        entryPath.EndsWith(".sh", StringComparison.OrdinalIgnoreCase);
+
+    private async Task WriteBundleLintReportAsync(
+        ZipArchive archive,
+        IReadOnlyDictionary<string, string> textEntries,
+        CancellationToken cancellationToken)
+    {
+        var report = _lintService.ValidateBundleEntries(textEntries);
+        var reportJson = JsonSerializer.Serialize(
+            report,
+            new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+            });
+
+        await WriteTextEntryAsync(archive, "BUNDLE_LINT_REPORT.json", reportJson, cancellationToken);
+
+        if (report.Errors.Count > 0 || report.Warnings.Count > 0)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"Bundle Lint Report ({report.CheckedAtUtc:yyyy-MM-dd HH:mm:ss} UTC)");
+            sb.AppendLine($"Passed: {report.Passed}, CheckedEntries: {report.CheckedEntries}");
+            if (report.Errors.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[Errors]");
+                foreach (var err in report.Errors)
+                {
+                    sb.AppendLine($"- {err}");
+                }
+            }
+
+            if (report.Warnings.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[Warnings]");
+                foreach (var warn in report.Warnings)
+                {
+                    sb.AppendLine($"- {warn}");
+                }
+            }
+
+            await WriteTextEntryAsync(archive, "BUNDLE_LINT_WARNINGS.txt", sb.ToString(), cancellationToken);
+        }
+    }
 }

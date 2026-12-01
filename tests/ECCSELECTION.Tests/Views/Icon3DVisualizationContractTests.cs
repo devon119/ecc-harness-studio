@@ -170,4 +170,29 @@ public class Icon3DVisualizationContractTests
         Assert.Contains("suite-master-checkbox", wizardResult);
         Assert.Contains("name=\"selectedComponentIds\"", wizardResult);
     }
+
+    [Fact]
+    public void Wave1B_LayoutOverflowAndNoWrapContracts_ShouldBePreserved()
+    {
+        var css = ReadWebFile("wwwroot", "css", "icon3d.css");
+
+        var scoreGaugeMatch = Regex.Match(css, @"\.i3d-score-gauge\s*\{(?<body>[^}]*)\}", RegexOptions.Singleline);
+        Assert.True(scoreGaugeMatch.Success, "icon3d.css 應定義 .i3d-score-gauge 樣式區塊。");
+        var scoreGaugeBody = scoreGaugeMatch.Groups["body"].Value;
+        Assert.Contains("flex-shrink: 0", scoreGaugeBody);
+        Assert.Contains("white-space: nowrap", scoreGaugeBody);
+
+        var cardMatch = Regex.Match(css, @"\.i3d-component-card\s*\{(?<body>[^}]*)\}", RegexOptions.Singleline);
+        Assert.True(cardMatch.Success, "icon3d.css 應定義 .i3d-component-card 樣式區塊。");
+        var cardBody = cardMatch.Groups["body"].Value;
+        Assert.Contains("overflow: hidden", cardBody);
+
+        var wizardResult = ReadWebFile("Views", "Wizard", "Result.cshtml");
+        Assert.Contains("min-w-0 flex-grow-1", wizardResult);
+        Assert.Contains("flex-shrink-0", wizardResult);
+
+        var catalogIndex = ReadWebFile("Views", "Catalog", "Index.cshtml");
+        Assert.Contains("btn btn-primary text-nowrap", catalogIndex);
+        Assert.Contains("btn btn-outline-secondary text-nowrap", catalogIndex);
+    }
 }

@@ -1,6 +1,30 @@
 # DEVELOPMENT_STATUS.md — ECCSELECTION 開發進度與驗收狀態
 
-> 最後更新：2026-11-27
+> 最後更新：2026-12-01
+
+---
+
+## 2026-12-01 Studio 體驗、產品力與工程自動化強化（Wave 1–3）
+
+- **規格依據**：`docs/specs/SPEC_20261201_STUDIO_ENHANCEMENTS.md`（已完成實作與品質閘門驗證）
+- **1. Wave 1（已列管體驗與韌性細節）**：
+  - **Wave 1A**：新增 `ISyncProgressTracker` / `SyncProgressTracker`、`GET /Sync/Status` 與 `/Sync` 3D 即時進度面板；於應用程式啟動與同步前自動清理逾期 `SyncLogs`（`Running` 且 `CompletedAt == null` 超過 `StaleRunningTimeoutMinutes` 預設 15 分鐘）；補齊二次增量同步冪等性與人工保護單元測試。
+  - **Wave 1B**：調整 `icon3d.css`（`.i3d-score-gauge` `flex-shrink: 0; white-space: nowrap;`、`.i3d-component-card` `overflow: hidden;`）、`Wizard/Result.cshtml`（`min-w-0 flex-grow-1`、`flex-shrink-0`）與 `Catalog/Index.cshtml`（篩選按鈕 `text-nowrap flex-shrink-0`）。
+- **2. Wave 2（功能與產品力延伸）**：
+  - **Wave 2A**：新增 `LlmRuntimeStatusViewModel`、`IGeminiCurationService.GetRuntimeStatus` / `TestConnectionAsync`、`POST /Wizard/TestLlmConnection` 與 `/Wizard`、`/Sync` 連線診斷 UI。
+  - **Wave 2B**：新增 `IBundleLintService` / `BundleLintService` 驗證 `.claude/settings.json`、`SKILL.md` YAML frontmatter 與 hooks 腳本，並於 `HarnessBundleService` 輸出 `BUNDLE_LINT_REPORT.json` 與 `BUNDLE_LINT_WARNINGS.txt`。
+  - **Wave 2C**：新增 `ProjectPreset` 模型與 SQLite 冪等補建表、`IPresetService` / `PresetService`、`PresetsController`（`/Presets` 與 `/Presets/Diff`），並將 `BuiltInEcc` 擴充 `.NET MVC`（3 筆）與 `Android Kotlin`（3 筆）至共 **19 筆**內建元件。
+- **3. Wave 3（雙版本維運與工程自動化）**：
+  - **Wave 3A**：強化 `PagesSyncService.cs` 與 `scripts/build-pages-bundle.ps1` 自動校驗並鏡像 `src/ECCSELECTION.Web/BuiltInEcc/` 與 `docs/builtin-ecc/`。
+  - **Wave 3B**：新增 `.github/workflows/ci.yml` 對齊 `scripts/quality-gate.ps1`（含 `coverage.cobertura.xml` 70% 覆蓋率門檻），並於 `quality-gate.ps1` 輸出覆蓋率摘要。
+- **4. 測試、契約檢查與品質閘門實測結果**：
+  - `scripts/quality-gate.ps1` 4 項檢查全數通過：
+    1. `dotnet build ECCSELECTION.slnx -warnaserror`：0 警告、0 錯誤
+    2. `dotnet format ECCSELECTION.slnx --verify-no-changes --no-restore`：通過
+    3. `dotnet test ECCSELECTION.slnx --no-build --verbosity normal --collect:"XPlat Code Coverage"`：**192 / 192 通過**（`Line = 77.29%`, `Branch = 46.4%`）
+    4. `npx --yes ecc-agentshield scan --path . --format text`：Grade A（100/100）
+  - `check_ui_contracts(targetScope="all")`：**67 檔**，0 錯誤、0 警告。
+  - **UI 實機驗證狀態**：`webview_browser` 工具在本次期間因宿主無回應（`WEBVIEW_BROWSER_UNRESPONSIVE`），尚未完成自動化瀏覽器截圖驗證；已啟動 `http://localhost:5109` 供本機實測。
 
 ---
 

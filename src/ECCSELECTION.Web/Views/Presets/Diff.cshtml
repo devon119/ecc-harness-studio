@@ -1,0 +1,220 @@
+@model ECCSELECTION.Web.ViewModels.PresetDiffViewModel
+@{
+    ViewData["Title"] = $"Preset Diff 比對 - {Model.Preset.Name}";
+}
+
+@functions {
+    private static string GetScoreGaugeClass(int score)
+        => score >= 80 ? "i3d-score-high" : score >= 60 ? "i3d-score-mid" : "i3d-score-low";
+
+    private static int GetLitCells(int score)
+        => Math.Clamp((int)Math.Ceiling(score / 20.0), 1, 5);
+}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <div class="d-flex align-items-center gap-3">
+        <partial name="_Icon3D" model='("Bundle", "md", "Preset Diff 比對")' />
+        <div>
+            <h2 class="h4 mb-0 fw-bold">配置差異比對（Diff）：@Model.Preset.Name</h2>
+            <p class="text-muted small mb-0">比對時間 (UTC)：@Model.ComparedAtUtc.ToString("yyyy-MM-dd HH:mm:ss")</p>
+        </div>
+    </div>
+    <a asp-action="Index" class="btn btn-outline-secondary">返回專案配置清單</a>
+</div>
+
+<div class="i3d-hero-panel p-3 p-md-4 mb-4">
+    @if (!string.IsNullOrWhiteSpace(Model.Preset.Description))
+    {
+        <div class="small text-muted mb-2">@Model.Preset.Description</div>
+    }
+    <div class="i3d-capsule-row">
+        <span class="i3d-micro-capsule">@Model.Preset.ProjectType</span>
+        <span class="i3d-micro-capsule">@Model.Preset.ProjectLifecycle</span>
+        <span class="i3d-micro-capsule">@Model.Preset.ArchStyle</span>
+        @foreach (var stack in Model.Preset.TechStacks)
+        {
+            <span class="i3d-micro-capsule">@stack</span>
+        }
+        @foreach (var role in Model.Preset.SdlcRoles)
+        {
+            <span class="i3d-micro-capsule">@role</span>
+        }
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-md-4">
+        <div class="i3d-pod i3d-hover-tilt">
+            <partial name="_Icon3D" model='("Inactive", "md", "僅存在於歷史 Preset")' />
+            <div>
+                <div class="small text-muted">僅存在於歷史 Preset（已移除 / 未入選）</div>
+                <div class="fs-4 fw-bold text-warning">@Model.OnlyInPreset.Count 項</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="i3d-pod i3d-hover-tilt">
+            <partial name="_Icon3D" model='("Success", "md", "最新推薦新增")' />
+            <div>
+                <div class="small text-muted">最新知識庫推薦新增（OnlyInLatest）</div>
+                <div class="fs-4 fw-bold text-success">@Model.OnlyInLatest.Count 項</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="i3d-pod i3d-hover-tilt">
+            <partial name="_Icon3D" model='("Agent", "md", "兩者皆包含")' />
+            <div>
+                <div class="small text-muted">兩者皆包含（InBoth）</div>
+                <div class="fs-4 fw-bold text-primary">@Model.InBoth.Count 項</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<section class="mb-4">
+    <h3 class="h5 fw-bold mb-3 d-flex align-items-center gap-2">
+        <span class="badge bg-warning text-dark">OnlyInPreset</span>
+        <span>歷史 Preset 有選、最新推薦未包含（@Model.OnlyInPreset.Count）</span>
+    </h3>
+    @if (Model.OnlyInPreset.Count == 0)
+    {
+        <div class="i3d-pod text-muted small">無差異：歷史選取的元件皆仍在最新推薦組合中。</div>
+    }
+    else
+    {
+        <div class="i3d-tile-grid">
+            @foreach (var item in Model.OnlyInPreset)
+            {
+                var typeLower = item.ComponentType.ToString().ToLowerInvariant();
+                <article class="i3d-component-card i3d-type-@typeLower i3d-hover-tilt">
+                    <div class="d-flex justify-content-between align-items-start gap-2">
+                        <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
+                            <partial name="_Icon3D" model='(item.ComponentType.ToString(), "sm", item.Name)' />
+                            <div class="min-w-0 flex-grow-1">
+                                <div class="fw-bold text-dark text-truncate" title="@item.Name">@item.Name</div>
+                                <span class="badge bg-light text-dark border small">@item.ComponentType</span>
+                            </div>
+                        </div>
+                        @if (!item.IsActive)
+                        {
+                            <span class="badge bg-danger flex-shrink-0">已下架 (Inactive)</span>
+                        }
+                        else
+                        {
+                            <span class="badge bg-warning text-dark flex-shrink-0">未入選最新推薦</span>
+                        }
+                    </div>
+                    <div class="small text-muted text-break"><code>@item.Path</code></div>
+                    @if (!string.IsNullOrWhiteSpace(item.SummaryZh))
+                    {
+                        <div class="i3d-summary-clamp" title="@item.SummaryZh">@item.SummaryZh</div>
+                    }
+                    <div class="mt-auto pt-2 border-top small text-muted">@item.PresetStatusNote</div>
+                </article>
+            }
+        </div>
+    }
+</section>
+
+<section class="mb-4">
+    <h3 class="h5 fw-bold mb-3 d-flex align-items-center gap-2">
+        <span class="badge bg-success">OnlyInLatest</span>
+        <span>最新知識庫推薦新增元件（@Model.OnlyInLatest.Count）</span>
+    </h3>
+    @if (Model.OnlyInLatest.Count == 0)
+    {
+        <div class="i3d-pod text-muted small">目前沒有新增的推薦元件。</div>
+    }
+    else
+    {
+        <div class="i3d-tile-grid">
+            @foreach (var item in Model.OnlyInLatest)
+            {
+                var typeLower = item.ComponentType.ToString().ToLowerInvariant();
+                var score = item.LatestScore ?? 0;
+                var lit = GetLitCells(score);
+                <article class="i3d-component-card i3d-type-@typeLower i3d-hover-tilt">
+                    <div class="d-flex justify-content-between align-items-start gap-2">
+                        <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
+                            <partial name="_Icon3D" model='(item.ComponentType.ToString(), "sm", item.Name)' />
+                            <div class="min-w-0 flex-grow-1">
+                                <div class="fw-bold text-dark text-truncate" title="@item.Name">@item.Name</div>
+                                <span class="badge bg-light text-dark border small">@item.ComponentType</span>
+                            </div>
+                        </div>
+                        @if (item.LatestScore.HasValue)
+                        {
+                            <div class="i3d-score-gauge @GetScoreGaugeClass(score) flex-shrink-0" title="Score: @score">
+                                <div class="i3d-gauge-cells" aria-hidden="true">
+                                    @for (var i = 1; i <= 5; i++)
+                                    {
+                                        <span class="i3d-gauge-cell @(i <= lit ? "is-lit" : "")"></span>
+                                    }
+                                </div>
+                                <span class="i3d-score-num">@score</span>
+                            </div>
+                        }
+                    </div>
+                    <div class="small text-muted text-break"><code>@item.Path</code></div>
+                    @if (!string.IsNullOrWhiteSpace(item.SummaryZh))
+                    {
+                        <div class="i3d-summary-clamp" title="@item.SummaryZh">@item.SummaryZh</div>
+                    }
+                    <div class="mt-auto pt-2 border-top small text-success">@item.PresetStatusNote</div>
+                </article>
+            }
+        </div>
+    }
+</section>
+
+<section class="mb-4">
+    <h3 class="h5 fw-bold mb-3 d-flex align-items-center gap-2">
+        <span class="badge bg-primary">InBoth</span>
+        <span>兩者皆包含之穩定元件（@Model.InBoth.Count）</span>
+    </h3>
+    @if (Model.InBoth.Count == 0)
+    {
+        <div class="i3d-pod text-muted small">無共同元件。</div>
+    }
+    else
+    {
+        <div class="i3d-tile-grid">
+            @foreach (var item in Model.InBoth)
+            {
+                var typeLower = item.ComponentType.ToString().ToLowerInvariant();
+                var score = item.LatestScore ?? 0;
+                var lit = GetLitCells(score);
+                <article class="i3d-component-card i3d-type-@typeLower is-checked i3d-hover-tilt">
+                    <div class="d-flex justify-content-between align-items-start gap-2">
+                        <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
+                            <partial name="_Icon3D" model='(item.ComponentType.ToString(), "sm", item.Name)' />
+                            <div class="min-w-0 flex-grow-1">
+                                <div class="fw-bold text-dark text-truncate" title="@item.Name">@item.Name</div>
+                                <span class="badge bg-light text-dark border small">@item.ComponentType</span>
+                            </div>
+                        </div>
+                        @if (item.LatestScore.HasValue)
+                        {
+                            <div class="i3d-score-gauge @GetScoreGaugeClass(score) flex-shrink-0" title="Score: @score">
+                                <div class="i3d-gauge-cells" aria-hidden="true">
+                                    @for (var i = 1; i <= 5; i++)
+                                    {
+                                        <span class="i3d-gauge-cell @(i <= lit ? "is-lit" : "")"></span>
+                                    }
+                                </div>
+                                <span class="i3d-score-num">@score</span>
+                            </div>
+                        }
+                    </div>
+                    <div class="small text-muted text-break"><code>@item.Path</code></div>
+                    @if (!string.IsNullOrWhiteSpace(item.SummaryZh))
+                    {
+                        <div class="i3d-summary-clamp" title="@item.SummaryZh">@item.SummaryZh</div>
+                    }
+                    <div class="mt-auto pt-2 border-top small text-primary">@item.PresetStatusNote</div>
+                </article>
+            }
+        </div>
+    }
+</section>

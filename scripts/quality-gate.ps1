@@ -21,6 +21,22 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
+$latestCoverage = Get-ChildItem -Path $PSScriptRoot\..\tests -Recurse -Filter "coverage.cobertura.xml" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTimeUtc -Descending |
+    Select-Object -First 1
+
+if ($null -ne $latestCoverage) {
+    [xml]$covXml = Get-Content -Path $latestCoverage.FullName
+    $lineRate = [double]$covXml.coverage.'line-rate'
+    $branchRate = [double]$covXml.coverage.'branch-rate'
+    $linePct = [Math]::Round($lineRate * 100, 2)
+    $branchPct = [Math]::Round($branchRate * 100, 2)
+    Write-Host ("Coverage Summary ({0}): Line = {1}%, Branch = {2}%" -f $latestCoverage.Name, $linePct, $branchPct) -ForegroundColor Green
+}
+else {
+    Write-Warning "No coverage.cobertura.xml file was found after dotnet test."
+}
+
 Write-Host "`n=== [4/4] ecc-agentshield security scan ===" -ForegroundColor Cyan
 npx --yes ecc-agentshield scan --path . --format text
 if ($LASTEXITCODE -ne 0) {
