@@ -67,6 +67,10 @@
                                 <span data-icon3d="Agent:xs:前往推薦問券精靈"></span>
                                 <span>前往推薦問券精靈</span>
                             </button>
+                            <button type="button" class="btn btn-danger btn-lg d-inline-flex align-items-center gap-2 shadow-sm" id="dashHeroSecScanBtn">
+                                <span data-icon3d="Rule:xs:程式碼資安掃描選型"></span>
+                                <span>程式碼資安掃描選型</span>
+                            </button>
                             <button type="button" class="btn btn-outline-secondary btn-lg d-inline-flex align-items-center gap-2" data-gh-goto="catalog">
                                 <span data-icon3d="Skill:xs:瀏覽 ECC 知識庫"></span>
                                 <span>瀏覽 ECC 知識庫 (<span id="dashTotalBadge">0</span>)</span>
@@ -151,6 +155,29 @@
                 </div>
             </div>
 
+            <div class="i3d-security-banner p-3 p-md-4 mb-4 rounded-4 d-flex flex-wrap justify-content-between align-items-center gap-3">
+                <div class="d-flex align-items-center gap-3">
+                    <span data-icon3d="Rule:lg:資訊安全掃描專區"></span>
+                    <div>
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <h2 class="h5 mb-0 fw-bold text-danger">程式碼資訊安全掃描專區（Code Security Scan）</h2>
+                            <span class="badge bg-danger" id="dashSecurityCountBadge">0 筆啟用資安元件</span>
+                        </div>
+                        <p class="small text-muted mb-0 mt-1">
+                            跨來源獨立抽離 SAST、OWASP 邊界稽核、密鑰防外洩與唯讀安全審查元件，支援一鍵組建資安掃描專用 Harness。
+                        </p>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="button" class="btn btn-outline-danger btn-sm fw-semibold" id="dashOpenSecZoneBtn">
+                        瀏覽資訊安全專區 (<span id="dashSecurityZoneBtnCount">0</span>)
+                    </button>
+                    <button type="button" class="btn btn-danger btn-sm fw-semibold" id="dashStartSecWizardBtn">
+                        一鍵進入資安掃描選型
+                    </button>
+                </div>
+            </div>
+
             <h2 class="h6 fw-bold text-muted text-uppercase mb-2">系統環境狀態燈塔（Telemetry Pods）</h2>
             <div class="row g-3">
                 <div class="col-md-4">
@@ -201,14 +228,37 @@
                         <p class="text-muted small mb-0" id="catalogFilterSummary">載入中...</p>
                     </div>
                 </div>
-                <span class="badge bg-secondary-subtle text-secondary border">唯讀模式（編輯摘要與同步請安裝本機完整版）</span>
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <div class="btn-group btn-group-sm" role="group" aria-label="知識庫分頁">
+                        <button type="button" class="btn btn-primary" id="catTabAllBtn">全部元件 (<span id="catTabAllCount">0</span>)</button>
+                        <button type="button" class="btn btn-outline-danger" id="catTabSecBtn">資訊安全專區 (<span id="catTabSecCount">0</span>)</button>
+                    </div>
+                    <span class="badge bg-secondary-subtle text-secondary border">唯讀模式</span>
+                </div>
+            </div>
+
+            <div id="catSecurityToolbar" class="i3d-security-banner p-3 mb-3 rounded-4 d-none">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <div class="small fw-bold text-danger">資訊安全專區快捷操作（僅顯示程式碼安全、AppSec、密鑰防護與 Agent 加固元件）</div>
+                    <div class="d-flex flex-wrap gap-2">
+                        <button type="button" class="btn btn-sm btn-outline-danger" id="catExportSecJsonBtn">匯出資安清單 (.json)</button>
+                        <button type="button" class="btn btn-sm btn-danger" id="catDownloadSecZipBtn">一鍵下載目前篩選資安包 (.zip)</button>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-1 align-items-center" id="catSecCategoryPills"></div>
             </div>
 
             <div class="card card-body shadow-sm border-0 mb-4 rounded-4">
                 <div class="row g-2 align-items-end">
-                    <div class="col-md-4">
+                    <div class="col-md-3">
                         <label for="catKeyword" class="form-label small fw-semibold">關鍵字搜尋</label>
                         <input type="text" id="catKeyword" class="form-control" placeholder="名稱、路徑或摘要..." />
+                    </div>
+                    <div class="col-md-2">
+                        <label for="catSource" class="form-label small fw-semibold">來源 (Source)</label>
+                        <select id="catSource" class="form-select">
+                            <option value="">全部來源</option>
+                        </select>
                     </div>
                     <div class="col-md-2">
                         <label for="catType" class="form-label small fw-semibold">元件類型</label>
@@ -255,8 +305,8 @@
                             <option value="mysql">mysql</option>
                         </select>
                     </div>
-                    <div class="col-md-2 d-flex gap-2">
-                        <button type="button" id="catResetBtn" class="btn btn-outline-secondary w-100">重設條件</button>
+                    <div class="col-md-1 d-flex gap-2">
+                        <button type="button" id="catResetBtn" class="btn btn-outline-secondary w-100">重設</button>
                     </div>
                 </div>
             </div>
@@ -465,6 +515,35 @@
                     </div>
 
                     <div class="col-12">
+                        <label for="SecurityScanMode" class="form-label fw-semibold text-danger">4.5 程式碼資訊安全掃描模式（Code Security Scan）</label>
+                        <select id="SecurityScanMode" class="form-select visually-hidden" aria-hidden="true" tabindex="-1">
+                            <option value="None">一般開發（標準流程）</option>
+                            <option value="Hybrid">開發＋強化資安掃描（Hybrid）</option>
+                            <option value="SecurityScanOnly">純程式碼資訊安全掃描（SecurityScanOnly）</option>
+                        </select>
+                        <div class="row g-2">
+                            <div class="col-md-4">
+                                <div class="i3d-selector-tile is-selected" role="button" tabindex="0" data-select-target="SecurityScanMode" data-select-value="None" aria-pressed="true">
+                                    <span data-icon3d="Compact:sm:一般開發模式"></span>
+                                    <div><div class="i3d-tile-title">一般開發</div><div class="i3d-tile-sub">標準 SDLC 選型推薦</div></div>
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="i3d-selector-tile" role="button" tabindex="0" data-select-target="SecurityScanMode" data-select-value="Hybrid" aria-pressed="false">
+                                    <span data-icon3d="Rule:sm:混合強化資安模式"></span>
+                                    <div><div class="i3d-tile-title">開發＋強化資安 (Hybrid)</div><div class="i3d-tile-sub">資安元件 +35 加權與保留席次</div></div>
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="i3d-selector-tile" role="button" tabindex="0" data-select-target="SecurityScanMode" data-select-value="SecurityScanOnly" aria-pressed="false">
+                                    <span data-icon3d="Lock:sm:純程式碼資安掃描模式"></span>
+                                    <div><div class="i3d-tile-title text-danger">純程式碼資安掃描</div><div class="i3d-tile-sub">僅從資安專區選型並產出 Playbook</div></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="col-12">
                         <label class="form-label fw-semibold">5. 技術棧與資料庫（自動過濾相容項目）</label>
                         <div class="row g-2" id="techStackCards"></div>
                     </div>
@@ -573,11 +652,18 @@
                                             <label for="chkIncludeGitPreCommitHook" class="form-check-label mb-0 fw-semibold">Git Pre-Commit 卡點</label>
                                         </div>
                                     </div>
-                                    <div class="col-md-8">
+                                    <div class="col-md-4">
                                         <div class="i3d-selector-tile i3d-checkbox-tile is-selected">
                                             <input type="checkbox" id="chkIncludeIdeAutoRules" class="form-check-input flex-shrink-0" checked />
                                             <span data-icon3d="Agent:xs:IDE 自動載入規則"></span>
                                             <label for="chkIncludeIdeAutoRules" class="form-check-label mb-0 fw-semibold">IDE 自動載入規則 &amp; Hooks</label>
+                                        </div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <div class="i3d-selector-tile i3d-checkbox-tile">
+                                            <input type="checkbox" id="chkIsSecurityScanBundle" class="form-check-input flex-shrink-0" />
+                                            <span data-icon3d="Rule:xs:資安掃描專用套件"></span>
+                                            <label for="chkIsSecurityScanBundle" class="form-check-label mb-0 fw-semibold text-danger">產出資安掃描專用套件（SECURITY_SCAN_PLAYBOOK.md）</label>
                                         </div>
                                     </div>
                                 </div>

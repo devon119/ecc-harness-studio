@@ -26,15 +26,26 @@
 
     const ROLE_LABELS = Object.fromEntries(SDLC_ROLES);
     const TYPE_LABELS = { 1: "Agent", 2: "Skill", 3: "Rule", 4: "Command", Agent: "Agent", Skill: "Skill", Rule: "Rule", Command: "Command" };
+    const SECURITY_CATEGORIES = ["CodeScan", "AppSecReview", "SecretGuard", "SecureCoding", "AgentHardening"];
 
     let catalog = [];
     let extractedKeywords = [];
     let currentResult = null;
     let iconSeq = 0;
+    let catalogTab = "all";
+    let catalogSecCategory = "";
 
     const $ = (id) => document.getElementById(id);
     const splitTokens = (v) => (v || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
     const normType = (t) => TYPE_LABELS[t] || String(t);
+    function toSafeHttpUrl(url) {
+        const s = String(url || "").trim();
+        if (!s) return "";
+        try {
+            const u = new URL(s);
+            return (u.protocol === "http:" || u.protocol === "https:") ? u.href : "";
+        } catch { return ""; }
+    }
 
     function escapeHtml(str) {
         return String(str || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
@@ -164,7 +175,7 @@
     }
 
     function syncAllSelectors() {
-        ["ProjectType", "ProjectLifecycle", "ArchStyle", "Mode"].forEach(syncSelectTiles);
+        ["ProjectType", "ProjectLifecycle", "ArchStyle", "Mode", "SecurityScanMode"].forEach(syncSelectTiles);
         syncCheckboxTiles();
     }
 
@@ -336,6 +347,7 @@
             lifecycle: $("ProjectLifecycle").value,
             archStyle: $("ArchStyle").value,
             mode: $("Mode").value,
+            securityScanMode: $("SecurityScanMode") ? $("SecurityScanMode").value : "None",
             stacks,
             roles,
             purpose: $("ProjectPurpose").value.trim(),
@@ -356,7 +368,8 @@
                 requireTestsBeforeDone: $("chkRequireTestsBeforeDone").checked,
                 requireEvidenceOutput: $("chkRequireEvidenceOutput").checked,
                 includeGitPreCommitHook: $("chkIncludeGitPreCommitHook").checked,
-                includeIdeAutoRules: $("chkIncludeIdeAutoRules").checked
+                includeIdeAutoRules: $("chkIncludeIdeAutoRules").checked,
+                isSecurityScanBundle: Boolean($("chkIsSecurityScanBundle")?.checked)
             }
         };
     }
@@ -366,22 +379,44 @@
 
     function recommendDeterministic(state) {
         const isCompact = state.mode !== "Comprehensive";
-        const minScore = isCompact ? 50 : 40;
+        const secMode = state.securityScanMode || "None";
+        const isSecOnly = secMode === "SecurityScanOnly";
+        const isHybrid = secMode === "Hybrid";
+        const minScore = isSecOnly ? 30 : (isCompact ? 50 : 40);
         const selectedStacks = new Set(state.stacks.map(s => s.toLowerCase()));
         const selectedArch = state.archStyle.toLowerCase();
         const isGameLuau = state.projectType === "Game" && selectedStacks.has("luau");
 
+        const dedupedPool = [];
+        const seenKeys = new Set();
+        catalog.forEach(c => {
+            if (isSecOnly && !c.IsSecurityRelated) return;
+            const key = `${(c.SourceId || "ecc-main").toLowerCase()}|${normType(c.ComponentType)}|${(c.Name || "").toLowerCase()}`;
+            if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                dedupedPool.push(c);
+            }
+        });
+
         const evaluate = (comp, role) => {
             const cRoles = splitTokens(comp.SdlcRoles);
-            if (!cRoles.includes(role.toLowerCase())) return null;
+            if (!isSecOnly && !cRoles.includes(role.toLowerCase())) return null;
             const cStacks = splitTokens(comp.TechStacks);
             const hasCommon = cStacks.includes("common");
             const specific = cStacks.filter(s => s !== "common");
             const matched = specific.filter(s => selectedStacks.has(s));
             if (!hasCommon && specific.length > 0 && matched.length === 0) return null;
 
-            let score = 40;
-            const reasons = [`符合角色：${ROLE_LABELS[role] || role} (+40)`];
+            let score = isSecOnly ? 35 : 40;
+            const reasons = [isSecOnly ? "資訊安全專區核心元件 (+35)" : `符合角色：${ROLE_LABELS[role] || role} (+40)`];
+            if (isSecOnly && cRoles.includes(role.toLowerCase())) {
+                score += 10;
+                reasons.push(`涵蓋角色：${ROLE_LABELS[role] || role} (+10)`);
+            }
+            if ((isHybrid || isSecOnly) && comp.IsSecurityRelated) {
+                score += 35;
+                reasons.push(`資安掃描加權 (${comp.SecurityCategory || "Security"}) (+35)`);
+            }
             if (matched.length > 0) {
                 const b = Math.min(matched.length * 25, 50);
                 score += b;
@@ -430,8 +465,9 @@
 
         const agentMap = new Map();
         const allScored = new Map();
-        state.roles.forEach(role => {
-            catalog.forEach(comp => {
+        const rolesToEval = (isSecOnly && state.roles.length === 0) ? ["QA", "PG_BE"] : state.roles;
+        rolesToEval.forEach(role => {
+            dedupedPool.forEach(comp => {
                 const ev = evaluate(comp, role);
                 if (!ev || ev.score < minScore) return;
                 if (!allScored.has(comp.Id) || ev.score > allScored.get(comp.Id).score) allScored.set(comp.Id, ev);
@@ -446,12 +482,19 @@
             });
         });
 
-        const maxSuites = isCompact ? 3 : 6;
+        const maxSuites = isSecOnly ? (isCompact ? 4 : 8) : (isCompact ? 3 : 6);
         const maxSkills = isCompact ? 2 : 3;
         const maxRules = isCompact ? 2 : 3;
         const maxCommands = isCompact ? 1 : 2;
-        const topAgents = Array.from(agentMap.values()).sort((a, b) => b.score - a.score).slice(0, maxSuites);
-        const nonAgents = catalog.filter(c => normType(c.ComponentType) !== "Agent");
+        const sortedAgents = Array.from(agentMap.values()).sort((a, b) => b.score - a.score);
+        let topAgents = sortedAgents.slice(0, maxSuites);
+        if (isHybrid && !topAgents.some(a => a.comp.IsSecurityRelated)) {
+            const bestSecAgent = sortedAgents.find(a => a.comp.IsSecurityRelated);
+            if (bestSecAgent) {
+                topAgents = [...topAgents.slice(0, Math.max(0, maxSuites - 1)), bestSecAgent];
+            }
+        }
+        const nonAgents = dedupedPool.filter(c => normType(c.ComponentType) !== "Agent");
 
         const suites = topAgents.map(agentEv => {
             const aRoles = splitTokens(agentEv.comp.SdlcRoles);
@@ -588,6 +631,14 @@
         const capsules = reasons.slice(0, 2).map(r => `<span class="i3d-micro-capsule" title="${escapeHtml(r)}">${escapeHtml(r)}</span>`).join("");
         const extraCapsule = reasons.length > 2 ? `<span class="i3d-micro-capsule text-muted">+${reasons.length - 2}</span>` : "";
 
+        const secBadge = comp.IsSecurityRelated
+            ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle small">${escapeHtml(comp.SecurityCategory || "Security")}</span>`
+            : "";
+        const srcBadge = comp.SourceDisplayName
+            ? `<span class="badge bg-light text-secondary border small">${escapeHtml(comp.SourceDisplayName)}</span>`
+            : "";
+        const safeRaw = toSafeHttpUrl(comp.RawUrl);
+
         return `
         <article class="i3d-component-card i3d-type-${typeLower} ${checked ? "is-checked" : ""} i3d-hover-tilt">
             <div class="d-flex justify-content-between align-items-start gap-2">
@@ -596,7 +647,11 @@
                     ${renderIcon3D(typeName, "sm", `${typeName}：${comp.Name}`)}
                     <div class="min-w-0">
                         <div class="fw-bold text-dark text-truncate" title="${escapeHtml(comp.Name)}">${escapeHtml(comp.Name)}</div>
-                        <span class="badge bg-light text-dark border small">${escapeHtml(typeName)}</span>
+                        <div class="d-flex flex-wrap gap-1 mt-1">
+                            <span class="badge bg-light text-dark border small">${escapeHtml(typeName)}</span>
+                            ${secBadge}
+                            ${srcBadge}
+                        </div>
                     </div>
                 </div>
                 ${renderScoreGauge(item.score)}
@@ -612,7 +667,7 @@
                 <button type="button" class="btn btn-sm btn-outline-secondary" data-i3d-toggle="${drawerId}" data-label-closed="展開詳情" data-label-open="收合詳情" aria-expanded="false" aria-controls="${drawerId}">
                     <span data-i3d-toggle-label>展開詳情</span>
                 </button>
-                <a href="${escapeHtml(comp.RawUrl)}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary">Raw</a>
+                ${safeRaw ? `<a href="${escapeHtml(safeRaw)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-primary">Raw</a>` : ""}
             </div>
         </article>`;
     }
@@ -712,54 +767,54 @@
         $("resultSection").scrollIntoView({ behavior: "smooth" });
     }
 
-    async function downloadHarnessZip() {
-        if (!currentResult || typeof JSZip === "undefined") return;
-        const selectedIds = new Set(Array.from(document.querySelectorAll(".comp-chk:checked")).map(c => Number(c.value)));
-        const selectedComps = catalog.filter(c => selectedIds.has(c.Id));
-        const o = currentResult.state.opts;
-        const rootDir = o.targetPlatform === "Antigravity" ? ".ecc" : ".claude";
+    function buildSecurityScanPlaybook(projectName, securityScanCmd, targetPlatform, selectedComps) {
+        return [
+            `# ${projectName} — 程式碼資訊安全掃描執行手冊（Security Scan Playbook）`,
+            "",
+            `- **目標平台**：\`${targetPlatform}\``,
+            `- **預設掃描指令**：\`${securityScanCmd || "npx --yes ecc-agentshield scan --path . --format text"}\``,
+            `- **收錄資安元件數量**：${selectedComps.length} 筆`,
+            "",
+            "## 一、唯讀安全審查原則（Read-Only Security Audit Rules）",
+            "1. 預設採**唯讀程式碼審查與漏洞分級（Critical / High / Medium / Low）**，未經授權不得直接覆寫核心認證或權限設定。",
+            "2. 嚴禁於報告中輸出真實 API Key、Token 或連線密碼（一律遮罩為 `***`）。",
+            "3. 依序執行靜態安全掃描、OWASP Top 10 邊界檢核（Injection / SSRF / XSS / CSRF / Path Traversal）與依賴套件檢查。",
+            "",
+            "## 二、收錄資安元件清單",
+            ...selectedComps.map(c => `- **\`${c.Name}\`**（${normType(c.ComponentType)} / ${c.SecurityCategory || "Security"} / 來源：${c.SourceDisplayName || c.SourceId || "affaan-m/ECC"}）`)
+        ].join("\n");
+    }
 
+    async function bundleComponentsToZip(selectedComps, o, isSecBundle, playbookMd, progressEl, triggerBtn, fileName) {
+        if (typeof JSZip === "undefined" || selectedComps.length === 0) return;
+        const rootDir = o.targetPlatform === "Antigravity" ? ".ecc" : ".claude";
         const zip = new JSZip();
-        const btn = $("downloadZipBtn");
-        btn.disabled = true;
-        $("downloadProgressText").textContent = `正在從 GitHub 下載 ${selectedComps.length} 個元件檔案...`;
+        if (triggerBtn) triggerBtn.disabled = true;
+        if (progressEl) progressEl.textContent = `正在下載 ${selectedComps.length} 個元件檔案...`;
 
         const errors = [];
-        let skillAuxPaths = [];
-        if (selectedComps.some(c => normType(c.ComponentType) === "Skill")) {
-            try {
-                const treeRes = await fetch("https://api.github.com/repos/affaan-m/ECC/git/trees/main?recursive=1");
-                if (treeRes.ok) {
-                    const treeJson = await treeRes.json();
-                    skillAuxPaths = (treeJson.tree || [])
-                        .filter(x => x.type === "blob" && x.path && x.path.startsWith("skills/") && !x.path.endsWith("/SKILL.md"))
-                        .map(x => x.path);
-                }
-            } catch { /* non-blocking fallback to SKILL.md only */ }
-        }
+        const usedZipPaths = new Set();
+        const resolveUniquePath = (preferred, sourceId) => {
+            if (!usedZipPaths.has(preferred)) { usedZipPaths.add(preferred); return preferred; }
+            const prefix = (sourceId || "ext").toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+            const idx = preferred.lastIndexOf("/");
+            const alt = idx >= 0 ? `${preferred.slice(0, idx + 1)}${prefix}--${preferred.slice(idx + 1)}` : `${prefix}--${preferred}`;
+            usedZipPaths.add(alt);
+            return alt;
+        };
 
         const downloadTargets = [];
         selectedComps.forEach(c => {
             const t = normType(c.ComponentType);
-            const path = t === "Agent" ? `${rootDir}/agents/${c.Name}.md`
+            const rawZipPath = t === "Agent" ? `${rootDir}/agents/${c.Name}.md`
                 : t === "Skill" ? `${rootDir}/skills/${c.Name}/SKILL.md`
                 : t === "Command" ? `${rootDir}/commands/${c.Name}.md`
-                : `${rootDir}/${c.Path}`;
+                : `${rootDir}/${(c.Path || `${c.Name}.md`).replace(/^sources\/[^/]+\//, "")}`;
+            const zipPath = resolveUniquePath(rawZipPath, c.SourceId);
             const rawUrl = c.Path && c.Path.startsWith("builtin/")
                 ? `./builtin-ecc/${c.Path.slice("builtin/".length)}`
-                : c.RawUrl;
-            downloadTargets.push({ name: c.Name, zipPath: path, rawUrl });
-
-            if (t === "Skill" && skillAuxPaths.length > 0 && c.Path && !c.Path.startsWith("builtin/")) {
-                const folderPrefix = c.Path.slice(0, c.Path.lastIndexOf("/") + 1);
-                skillAuxPaths
-                    .filter(p => p.startsWith(folderPrefix))
-                    .forEach(aux => downloadTargets.push({
-                        name: `${c.Name} (aux)`,
-                        zipPath: `${rootDir}/${aux}`,
-                        rawUrl: `https://raw.githubusercontent.com/affaan-m/ECC/main/${aux}`
-                    }));
-            }
+                : toSafeHttpUrl(c.RawUrl);
+            if (rawUrl) downloadTargets.push({ name: c.Name, zipPath, rawUrl });
         });
 
         await Promise.all(downloadTargets.map(async (item) => {
@@ -772,8 +827,9 @@
             }
         }));
 
+        const secPolicy = isSecBundle ? "\n4. 資安掃描規範：僅進行唯讀安全審查與漏洞分級，禁止輸出真實密鑰。" : "";
         if (o.includeIdeAutoRules) {
-            const guardDoc = `# ${o.projectName} — AI Harness 強制規範\n\n- 規格書：\`${o.specFilePath}\`\n- 架構邊界：${o.scopeGuardNote}\n- 受保護路徑：\`${o.protectedPaths}\`\n\n## HARD GATES\n1. 規格先行：修改程式前先更新 \`${o.specFilePath}\`。\n2. 品質閘門：執行 \`scripts/quality-gate.ps1\`（\`${o.buildCommand}\` / \`${o.testCommand}\`），未通過禁止宣告完成。\n3. 證據契約：最終回覆須逐項附上實測輸出。`;
+            const guardDoc = `# ${o.projectName} — AI Harness 強制規範\n\n- 規格書：\`${o.specFilePath}\`\n- 架構邊界：${o.scopeGuardNote}\n- 受保護路徑：\`${o.protectedPaths}\`\n\n## HARD GATES\n1. 規格先行：修改程式前先更新 \`${o.specFilePath}\`。\n2. 品質閘門：執行 \`scripts/quality-gate.ps1\`（\`${o.buildCommand}\` / \`${o.testCommand}\`），未通過禁止宣告完成。\n3. 證據契約：最終回覆須逐項附上實測輸出。${secPolicy}`;
             if (o.targetPlatform !== "ClaudeCode") {
                 zip.file("AGENTS.md", guardDoc);
                 zip.file(".agents/rules/workflow-guardrails.md", guardDoc);
@@ -784,24 +840,37 @@
                 zip.file(".claude/settings.json", JSON.stringify({ permissions: { deny } }, null, 2));
             }
         }
-        if (o.requireTestsBeforeDone || o.includeIdeAutoRules) {
-            zip.file("scripts/quality-gate.ps1", `$ErrorActionPreference = "Stop"\n${o.buildCommand}\n${o.formatCommand}\n${o.testCommand}\n${o.securityScanCommand}\n`);
-            zip.file("scripts/quality-gate.sh", `#!/usr/bin/env bash\nset -euo pipefail\n${o.buildCommand}\n${o.formatCommand}\n${o.testCommand}\n${o.securityScanCommand}\n`);
+        const secCmd = o.securityScanCommand || "npx --yes ecc-agentshield scan --path . --format text";
+        if (o.requireTestsBeforeDone || o.includeIdeAutoRules || isSecBundle) {
+            zip.file("scripts/quality-gate.ps1", `$ErrorActionPreference = "Stop"\n${o.buildCommand}\n${o.formatCommand}\n${o.testCommand}\n${secCmd}\n`);
+            zip.file("scripts/quality-gate.sh", `#!/usr/bin/env bash\nset -euo pipefail\n${o.buildCommand}\n${o.formatCommand}\n${o.testCommand}\n${secCmd}\n`);
         }
         if (o.includeGitPreCommitHook) {
             zip.file(".githooks/pre-commit", `#!/usr/bin/env bash\nset -euo pipefail\n${o.formatCommand}\n`);
             zip.file("scripts/install-hooks.ps1", `git config core.hooksPath .githooks\n`);
         }
-        zip.file("HARNESS_PLAYBOOK.md", currentResult.playbookMarkdown);
+        if (playbookMd) zip.file("HARNESS_PLAYBOOK.md", playbookMd);
+        if (isSecBundle) zip.file("SECURITY_SCAN_PLAYBOOK.md", buildSecurityScanPlaybook(o.projectName, secCmd, o.targetPlatform, selectedComps));
         if (errors.length > 0) zip.file("DOWNLOAD_ERRORS.txt", errors.join("\n"));
 
         const blob = await zip.generateAsync({ type: "blob" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = `${o.projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || "ecc"}-harness-bundle.zip`;
+        a.download = fileName;
         a.click();
-        $("downloadProgressText").textContent = errors.length ? `完成（${errors.length} 個檔案下載失敗，詳見 DOWNLOAD_ERRORS.txt）` : "打包下載完成！";
-        btn.disabled = false;
+        if (progressEl) progressEl.textContent = errors.length ? `完成（${errors.length} 個檔案下載失敗，詳見 DOWNLOAD_ERRORS.txt）` : "打包下載完成！";
+        if (triggerBtn) triggerBtn.disabled = false;
+    }
+
+    async function downloadHarnessZip() {
+        if (!currentResult || typeof JSZip === "undefined") return;
+        const selectedIds = new Set(Array.from(document.querySelectorAll(".comp-chk:checked")).map(c => Number(c.value)));
+        const selectedComps = catalog.filter(c => selectedIds.has(c.Id));
+        const o = currentResult.state.opts;
+        const isSecBundle = Boolean(o.isSecurityScanBundle || currentResult.state.securityScanMode === "SecurityScanOnly");
+        const slug = o.projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || "ecc";
+        const fileName = isSecBundle ? `${slug}-security-scan-harness.zip` : `${slug}-harness-bundle.zip`;
+        await bundleComponentsToZip(selectedComps, o, isSecBundle, currentResult.playbookMarkdown, $("downloadProgressText"), $("downloadZipBtn"), fileName);
     }
 
     let catalogPage = 1;
@@ -826,14 +895,33 @@
     function renderDashboard() {
         const total = catalog.length;
         const counts = { Agent: 0, Skill: 0, Rule: 0, Command: 0 };
+        let secCount = 0;
         catalog.forEach(c => {
             const t = normType(c.ComponentType);
             if (counts[t] !== undefined) counts[t]++;
+            if (c.IsSecurityRelated) secCount++;
         });
         const denom = Math.max(1, total);
         if ($("dashTotalBadge")) $("dashTotalBadge").textContent = String(total);
         if ($("dashReadyTitle")) $("dashReadyTitle").textContent = `已載入 ${total} 筆 ECC 元件（離線可用）`;
         if ($("dashPodTotal")) $("dashPodTotal").textContent = `${total} 筆已同步元件`;
+        if ($("dashSecurityCountBadge")) $("dashSecurityCountBadge").textContent = `${secCount} 筆啟用資安元件`;
+        if ($("dashSecurityZoneBtnCount")) $("dashSecurityZoneBtnCount").textContent = String(secCount);
+        if ($("catTabAllCount")) $("catTabAllCount").textContent = String(total);
+        if ($("catTabSecCount")) $("catTabSecCount").textContent = String(secCount);
+
+        const srcSel = $("catSource");
+        if (srcSel) {
+            const srcCounts = new Map();
+            catalog.forEach(c => {
+                const sid = c.SourceId || "ecc-main";
+                const sname = c.SourceDisplayName || c.OriginRepo || sid;
+                if (!srcCounts.has(sid)) srcCounts.set(sid, { name: sname, count: 0 });
+                srcCounts.get(sid).count++;
+            });
+            srcSel.innerHTML = `<option value="">全部來源</option>` + Array.from(srcCounts.entries())
+                .map(([sid, info]) => `<option value="${escapeHtml(sid)}">${escapeHtml(info.name)} (${info.count})</option>`).join("");
+        }
 
         [["Agent", "Agent"], ["Skill", "Skill"], ["Rule", "Rule"], ["Command", "Command"]].forEach(([key, suffix]) => {
             const cntEl = $(`dashCount${suffix}`);
@@ -843,27 +931,60 @@
         });
     }
 
+    function getFilteredCatalog() {
+        const kw = ($("catKeyword")?.value || "").trim().toLowerCase();
+        const srcFilter = ($("catSource")?.value || "").toLowerCase();
+        const typeFilter = $("catType")?.value || "";
+        const roleFilter = ($("catRole")?.value || "").toLowerCase();
+        const stackFilter = ($("catStack")?.value || "").toLowerCase();
+
+        return catalog.filter(c => {
+            if (catalogTab === "security") {
+                if (!c.IsSecurityRelated) return false;
+                if (catalogSecCategory && (c.SecurityCategory || "") !== catalogSecCategory) return false;
+            }
+            if (srcFilter && (c.SourceId || "ecc-main").toLowerCase() !== srcFilter) return false;
+            if (typeFilter && normType(c.ComponentType) !== typeFilter) return false;
+            if (roleFilter && !splitTokens(c.SdlcRoles).includes(roleFilter)) return false;
+            if (stackFilter && !splitTokens(c.TechStacks).includes(stackFilter)) return false;
+            if (kw) {
+                const hay = `${c.Name || ""} ${c.Path || ""} ${c.SummaryZh || ""} ${c.DescriptionEn || ""} ${c.SourceDisplayName || ""} ${c.SecurityCategory || ""}`.toLowerCase();
+                if (!hay.includes(kw)) return false;
+            }
+            return true;
+        });
+    }
+
     function renderCatalog() {
         const grid = $("catalogGrid");
         const pag = $("catalogPagination");
         const summaryEl = $("catalogFilterSummary");
         if (!grid || !pag) return;
 
-        const kw = ($("catKeyword")?.value || "").trim().toLowerCase();
-        const typeFilter = $("catType")?.value || "";
-        const roleFilter = ($("catRole")?.value || "").toLowerCase();
-        const stackFilter = ($("catStack")?.value || "").toLowerCase();
+        const isSecTab = catalogTab === "security";
+        if ($("catTabAllBtn")) {
+            $("catTabAllBtn").className = isSecTab ? "btn btn-outline-primary" : "btn btn-primary";
+        }
+        if ($("catTabSecBtn")) {
+            $("catTabSecBtn").className = isSecTab ? "btn btn-danger" : "btn btn-outline-danger";
+        }
+        if ($("catSecurityToolbar")) {
+            $("catSecurityToolbar").classList.toggle("d-none", !isSecTab);
+        }
+        if (isSecTab && $("catSecCategoryPills")) {
+            const secItems = catalog.filter(c => c.IsSecurityRelated);
+            const pills = [
+                `<button type="button" class="btn btn-sm ${catalogSecCategory === "" ? "btn-danger" : "btn-outline-danger"}" data-sec-cat="">全部 (${secItems.length})</button>`,
+                ...SECURITY_CATEGORIES.map(cat => {
+                    const cnt = secItems.filter(c => c.SecurityCategory === cat).length;
+                    const active = catalogSecCategory === cat;
+                    return `<button type="button" class="btn btn-sm ${active ? "btn-danger" : "btn-outline-danger"}" data-sec-cat="${cat}">${cat} (${cnt})</button>`;
+                })
+            ];
+            $("catSecCategoryPills").innerHTML = pills.join("");
+        }
 
-        const filtered = catalog.filter(c => {
-            if (typeFilter && normType(c.ComponentType) !== typeFilter) return false;
-            if (roleFilter && !splitTokens(c.SdlcRoles).includes(roleFilter)) return false;
-            if (stackFilter && !splitTokens(c.TechStacks).includes(stackFilter)) return false;
-            if (kw) {
-                const hay = `${c.Name || ""} ${c.Path || ""} ${c.SummaryZh || ""} ${c.DescriptionEn || ""}`.toLowerCase();
-                if (!hay.includes(kw)) return false;
-            }
-            return true;
-        });
+        const filtered = getFilteredCatalog();
 
         const totalPages = Math.max(1, Math.ceil(filtered.length / CATALOG_PAGE_SIZE));
         if (catalogPage > totalPages) catalogPage = totalPages;
@@ -898,10 +1019,14 @@
                             ${renderIcon3D(typeName, "md", `${typeName}：${item.Name}`)}
                             <div class="min-w-0">
                                 <div class="fw-bold text-dark text-truncate" title="${escapeHtml(item.Name)}">${escapeHtml(item.Name)}</div>
-                                <span class="badge bg-light text-dark border small">${escapeHtml(typeName)}</span>
+                                <div class="d-flex flex-wrap gap-1 mt-1">
+                                    <span class="badge bg-light text-dark border small">${escapeHtml(typeName)}</span>
+                                    ${item.IsSecurityRelated ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle small">${escapeHtml(item.SecurityCategory || "Security")}</span>` : ""}
+                                    ${item.SourceDisplayName ? `<span class="badge bg-light text-secondary border small">${escapeHtml(item.SourceDisplayName)}</span>` : ""}
+                                </div>
                             </div>
                         </div>
-                        <span class="badge bg-secondary-subtle text-secondary small">唯讀</span>
+                        <span class="badge bg-secondary-subtle text-secondary small flex-shrink-0">唯讀</span>
                     </div>
                     <div class="i3d-summary-clamp" title="${escapeHtml(summary)}">${escapeHtml(summary)}</div>
                     <div class="i3d-capsule-row">${capsules}${extra}</div>
@@ -965,19 +1090,77 @@
             });
         });
 
-        ["catKeyword", "catType", "catRole", "catStack"].forEach(id => {
+        ["catKeyword", "catSource", "catType", "catRole", "catStack"].forEach(id => {
             const el = $(id);
             if (!el) return;
             const evt = id === "catKeyword" ? "input" : "change";
             el.addEventListener(evt, () => { catalogPage = 1; renderCatalog(); });
         });
 
+        const enterSecurityWizard = () => {
+            if ($("SecurityScanMode")) $("SecurityScanMode").value = "SecurityScanOnly";
+            if ($("ProjectLifecycle")) $("ProjectLifecycle").value = "Brownfield";
+            if ($("chkIsSecurityScanBundle")) $("chkIsSecurityScanBundle").checked = true;
+            syncAllSelectors();
+            switchView("wizard");
+        };
+        if ($("dashHeroSecScanBtn")) $("dashHeroSecScanBtn").addEventListener("click", enterSecurityWizard);
+        if ($("dashStartSecWizardBtn")) $("dashStartSecWizardBtn").addEventListener("click", enterSecurityWizard);
+        if ($("dashOpenSecZoneBtn")) {
+            $("dashOpenSecZoneBtn").addEventListener("click", () => {
+                catalogTab = "security";
+                catalogSecCategory = "";
+                catalogPage = 1;
+                switchView("catalog");
+            });
+        }
+        if ($("catTabAllBtn")) $("catTabAllBtn").addEventListener("click", () => { catalogTab = "all"; catalogSecCategory = ""; catalogPage = 1; renderCatalog(); });
+        if ($("catTabSecBtn")) $("catTabSecBtn").addEventListener("click", () => { catalogTab = "security"; catalogPage = 1; renderCatalog(); });
+        if ($("catSecCategoryPills")) {
+            $("catSecCategoryPills").addEventListener("click", (e) => {
+                const btn = e.target.closest("[data-sec-cat]");
+                if (!btn) return;
+                catalogSecCategory = btn.getAttribute("data-sec-cat") || "";
+                catalogPage = 1;
+                renderCatalog();
+            });
+        }
+        if ($("catExportSecJsonBtn")) {
+            $("catExportSecJsonBtn").addEventListener("click", () => {
+                const items = getFilteredCatalog().filter(c => c.IsSecurityRelated);
+                const blob = new Blob([JSON.stringify(items, null, 2)], { type: "application/json" });
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = "security-catalog.json";
+                a.click();
+            });
+        }
+        if ($("catDownloadSecZipBtn")) {
+            $("catDownloadSecZipBtn").addEventListener("click", async () => {
+                const items = getFilteredCatalog().filter(c => c.IsSecurityRelated);
+                const opts = getFormState().opts;
+                await bundleComponentsToZip(items, opts, true, null, $("catalogFilterSummary"), $("catDownloadSecZipBtn"), "ecc-security-bundle.zip");
+                renderCatalog();
+            });
+        }
+        if ($("SecurityScanMode")) {
+            $("SecurityScanMode").addEventListener("change", () => {
+                if ($("SecurityScanMode").value === "SecurityScanOnly") {
+                    if ($("ProjectLifecycle")) $("ProjectLifecycle").value = "Brownfield";
+                    if ($("chkIsSecurityScanBundle")) $("chkIsSecurityScanBundle").checked = true;
+                    syncAllSelectors();
+                }
+            });
+        }
+
         if ($("catResetBtn")) {
             $("catResetBtn").addEventListener("click", () => {
                 if ($("catKeyword")) $("catKeyword").value = "";
+                if ($("catSource")) $("catSource").value = "";
                 if ($("catType")) $("catType").value = "";
                 if ($("catRole")) $("catRole").value = "";
                 if ($("catStack")) $("catStack").value = "";
+                catalogSecCategory = "";
                 catalogPage = 1;
                 renderCatalog();
             });
