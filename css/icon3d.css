@@ -526,6 +526,36 @@ body.i3d-body {
 }
 
 /* --------------------------------------------------------------------------
+   8.5 Security Scan Zone & Badges
+   -------------------------------------------------------------------------- */
+.i3d-security-banner {
+    background: linear-gradient(135deg, #ecfdf5 0%, #f0fdfa 55%, #eef2ff 100%);
+    border: 1.5px solid rgba(5, 150, 105, 0.28);
+    border-radius: 1.05rem;
+    box-shadow: 0 5px 0 #a7f3d0, 0 12px 24px rgba(5, 150, 105, 0.08);
+}
+
+.i3d-security-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.16rem 0.5rem;
+    border-radius: 999px;
+    background: #ecfdf5;
+    border: 1px solid #6ee7b7;
+    color: #065f46;
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.i3d-selector-tile.i3d-security-tile.is-selected {
+    background: linear-gradient(160deg, #ecfdf5 0%, #d1fae5 100%);
+    border-color: #059669;
+    box-shadow: 0 4px 0 #059669, 0 10px 22px rgba(5, 150, 105, 0.2);
+}
+
+/* --------------------------------------------------------------------------
    9. Accessibility — Reduced Motion
    -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
